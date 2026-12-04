@@ -122,7 +122,6 @@
     }
     lv.crumbled = true;
     lv.breaks[which] = { at: clock, cracks, pieces, formed: false };
-    lv.glowAt[which] = clock;
   }
 
   /* Moves a break along. */
@@ -149,7 +148,8 @@
   /* Each piece as a little picture of the wall it was. */
   function cutPieces(lv, br, seed) {
     const { w, h, dpr } = view;
-    const wall = bakeLevel(lv);
+    const texture = mechanicOf(lv.i, lv.n).breakWallTexture?.(lv);
+    const wall = texture ? null : bakeLevel(lv);
     for (const d of br.pieces) {
       const xs = d.pts.map(p => p[0]), ys = d.pts.map(p => p[1]);
       const x0 = Math.min(...xs) - 1, y0 = Math.min(...ys) - 1;
@@ -164,7 +164,8 @@
       d.pts.forEach(([x, y], n) => (n ? c.lineTo(x + d.x, y + d.y) : c.moveTo(x + d.x, y + d.y)));
       c.closePath();
       c.clip();
-      c.drawImage(wall, -OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
+      if (texture) c.drawImage(...texture);
+      else c.drawImage(wall, -OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
       d.img = img; d.x0 = x0; d.y0 = y0; d.bw = bw; d.bh = bh;
       d.born = br.at;
       lv.debris.push(d);
@@ -188,41 +189,6 @@
     paint();
     ctx = main;
     return c;
-  }
-
-  /* A soft warm light from behind the rock as an opening breaks, the same as
-     the one in the mouth of the start's passage: it comes up as the cracks
-     spread and the pieces loosen, then goes on pulsing until he goes into a
-     tunnel or shaft, when it goes out quickly. `glowAt` belongs to this visit: a room he comes back to is made
-     afresh, and doesn't glow again. */
-  const GLOW_OUT = 0.3;      // seconds for the light to go out as he leaves
-
-  function drawOpeningGlow(lv) {
-    const { w, h } = view;
-    const wall = wallsOf(lv);
-    const rise = CRACK + RUMBLE;
-    const leaving = move && move.from.lv === lv ? clock - move.at : -1;
-    if (leaving >= GLOW_OUT) return;
-    const out = leaving < 0 ? 1 : 1 - smooth(leaving / GLOW_OUT);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const which of ['right', 'bottom']) {
-      if (lv.glowAt[which] === undefined) continue;
-      const age = clock - lv.glowAt[which];
-      const level = smooth(age / rise) * out;
-      const right = which === 'right';
-      // from the edge of the screen, like the light in any tunnel's mouth
-      const x = right ? w : w / 2, y = right ? h / 2 : h;
-      const r = (right ? gapH() : holeW()) * 1.5 + (right ? wall.x : wall.y);
-      const pulse = 0.72 + Math.sin(clock * 2.4) * 0.28;
-      const glow = ctx.createRadialGradient(x, y, 0, x, y, r);
-      glow.addColorStop(0, `rgba(255, 186, 120, ${0.34 * level * pulse})`);
-      glow.addColorStop(0.5, `rgba(255, 186, 120, ${0.12 * level * pulse})`);
-      glow.addColorStop(1, 'rgba(255, 186, 120, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    ctx.restore();
   }
 
   function drawCracks(lv) {

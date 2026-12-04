@@ -80,6 +80,7 @@
         const el = new Audio(clip);
         el.volume = Math.min(1, Math.max(0, gain * master.gain.value));
         el.playbackRate = rate;
+        if (rate !== 1) el.preservesPitch = false;
         el.play().catch(() => {});
         return true;
       }
@@ -170,11 +171,23 @@
 
     /* The break: the panel letting go, then the pieces landing. */
     /* The band sweeping across between the portfolio and Game Mode. */
-    function woosh(strength = 1) {
+    function woosh(strength = 1, rate = 1) {
       if (!ready()) return;
       const s = strength * Number(cfg('woosh', 1));
-      if (play('woosh', s)) return;
-      noise(ctx.currentTime, { dur: 0.5, type: 'bandpass', freq: 900, q: 0.6, gain: 0.2 * s, decay: 2 });
+      if (play('woosh', s, rate)) return;
+      noise(ctx.currentTime, { dur: 0.5 / rate, type: 'bandpass', freq: 900 * rate, q: 0.6, gain: 0.2 * s, decay: 2 });
+    }
+
+    function bloop(strength = 1, rate = 1) {
+      if (ready() && !play('bloop', strength, rate)) bubble(strength);
+    }
+
+    function splat(strength = 1, rate = 1) {
+      if (ready()) play('splat', strength, rate);
+    }
+
+    function stretchSquash() {
+      if (ready()) play('stretch_squash', 0.85);
     }
 
     /* A level finished, in Game Mode. */
@@ -329,14 +342,156 @@
       osc.stop(t + 0.11);
     }
 
+    function cannon(damage) {
+      if (!ready()) return;
+      const weight = damage <= 3 ? 'light' : damage <= 5 ? 'medium' : 'heavy';
+      const gain = (damage / 8) ** 1.3;
+      if (!play('cannon_' + weight, gain)) tap(gain);
+    }
+
+    function shipHit() {
+      if (ready()) play('ship_hit_' + (1 + Math.floor(Math.random() * 5)), 0.9);
+    }
+
+    let lastThump = -1;
+    function thump(strength = 1) {
+      if (!ready()) return;
+      const variant = (lastThump + 1 + Math.floor(Math.random() * 5)) % 6;
+      lastThump = variant;
+      if (!play('thump_' + (variant + 1), strength)) combatHit(strength);
+    }
+
+    function swordSlash(strength = 1) {
+      if (ready() && !play('sword_slash', strength)) combatHit(strength);
+    }
+
+    function combatHit(strength = 1) {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      noise(t, { dur: 0.13, type: 'bandpass', freq: 640, q: 0.65, gain: 0.55 * strength, decay: 3 });
+      ring(t, 145, 0.18 * strength, 0.13, 0.48);
+    }
+
+    function chomp() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      noise(t, { dur: 0.12, type: 'lowpass', freq: 1250, q: 0.7, gain: 0.58, decay: 3.2 });
+      for (const delay of [0, 0.026]) {
+        noise(t + delay, { dur: 0.043, type: 'bandpass', freq: 2600, q: 1.1, gain: 0.36, decay: 4 });
+      }
+      ring(t, 110, 0.11, 0.09, 0.65);
+    }
+
+    function woodBreak() {
+      if (ready() && !play('wood_break', 0.9)) crumble(0.8);
+    }
+
+    function doorSlam() {
+      if (ready() && !play('door_slam', 0.9)) crumble(0.5);
+    }
+
+    function eagle(strength = 1) {
+      if (ready()) play('eagle', strength);
+    }
+
+    let orbTrack;
+    let orbGain = 1;
+    let orbFadeFrame = 0;
+    let orbFade;
+    let orbPaused = false;
+
+    function updateOrbVolume() {
+      if (orbTrack) orbTrack.volume = enabled ? volume * orbGain : 0;
+    }
+
+    function stepOrbFade() {
+      if (!orbTrack || !orbFade || orbPaused) return;
+      const t = clamp01((orbTrack.currentTime - orbFade.start) / orbFade.duration);
+      orbGain = orbFade.from + ((orbFade.on ? 1 : 0) - orbFade.from) * t;
+      updateOrbVolume();
+      if (t < 1 && !orbTrack.ended) orbFadeFrame = requestAnimationFrame(stepOrbFade);
+      else if (!orbFade.on || orbTrack.ended) orbReveal(false);
+      else orbFade = null;
+    }
+
+    function orbReveal(on = true, fadeSeconds = 0) {
+      cancelAnimationFrame(orbFadeFrame);
+      orbFade = null;
+      if (on) {
+        orbTrack?.pause();
+        orbTrack = null;
+        const url = cfg('music.orb');
+        if (!enabled || !url) return;
+        orbTrack = new Audio(url);
+        orbGain = fadeSeconds ? 0 : 1;
+        updateOrbVolume();
+        if (!orbPaused) orbTrack.play().catch(() => {});
+      }
+      if (!orbTrack) return;
+      if (fadeSeconds) {
+        orbFade = { on, from: orbGain, start: orbTrack.currentTime, duration: fadeSeconds };
+        stepOrbFade();
+      } else if (!on) {
+        orbTrack.pause();
+        orbTrack = null;
+      }
+    }
+
+    function pauseOrb(paused) {
+      orbPaused = paused;
+      if (!orbTrack || orbTrack.ended) return;
+      cancelAnimationFrame(orbFadeFrame);
+      if (paused) orbTrack.pause();
+      else {
+        orbTrack.play().catch(() => {});
+        stepOrbFade();
+      }
+    }
+
+    let visionTrack;
+    let visionGain = 1;
+    function visionAmbience(on, gain = 1) {
+      if (on) {
+        if (!enabled) return;
+        visionGain = gain;
+        if (visionTrack) {
+          visionTrack.volume = volume * 0.65 * visionGain;
+          return;
+        }
+        const url = cfg('music.white_room');
+        if (!url) return;
+        const track = new Audio(url);
+        track.volume = volume * 0.65 * visionGain;
+        visionTrack = track;
+        track.play().catch(() => {
+          // Keep this scene's attempt registered until it is stopped.
+        });
+      } else if (visionTrack) {
+        visionTrack.pause();
+        visionTrack = null;
+      }
+    }
+
     return {
-      tap, crack, crumble, woosh, ding, shatter, splash, bigSplash, bubble,
+      tap, crack, crumble, woosh, bloop, splat, stretchSquash, ding, shatter, splash, bigSplash, bubble, cannon, shipHit, woodBreak, doorSlam, thump, swordSlash, combatHit, chomp, eagle, visionAmbience, orbReveal, pauseOrb,
       // start up now, while a click allows it, for a sound a moment later
       warm: ready,
       get volume() { return volume; },
-      set volume(v) { volume = clamp01(v); if (master) master.gain.value = volume; },
+      set volume(v) {
+        volume = clamp01(v);
+        if (master) master.gain.value = volume;
+        updateOrbVolume();
+        if (visionTrack) visionTrack.volume = volume * 0.65 * visionGain;
+      },
       get enabled() { return enabled; },
-      set enabled(v) { enabled = v; if (!v && ctx) ctx.suspend(); }
+      set enabled(v) {
+        enabled = v;
+        updateOrbVolume();
+        if (!v) {
+          visionAmbience(false);
+          if (ctx) ctx.suspend();
+        }
+      }
     };
   })();
 

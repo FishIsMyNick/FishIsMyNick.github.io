@@ -56,6 +56,7 @@
         -len / 2 + i * outW, -h / 2 + dy, outW + 0.8, h
       );
     }
+    Portfolio.fishHook.draw(ctx, side, len, h);
     ctx.restore();
 
     // the water lit up around him

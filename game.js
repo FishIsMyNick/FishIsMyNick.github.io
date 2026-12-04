@@ -37,8 +37,8 @@
    Nothing fades between places: they are laid end to end and slid past,
    picking up speed and losing it again. One canvas draws all of it, under
    the text, and the text of each place slides with it. The levels and their order are
-   game.levels in site.yaml; every number is the `game` block of
-   aquarium.yaml. 08-game/1-view.js opens and closes the view and calls enter() and
+   declared in game.yaml. Encounter tuning comes from difficulty-settings.yaml.
+   08-game/1-view.js opens and closes the view and calls enter() and
    leave() here, so nothing runs while it's shut. */
 
 
@@ -51,6 +51,13 @@
   let data = {};
   try { data = JSON.parse(dataEl.textContent); } catch (err) { return; }
   const levels = data.levels || [];
+  const difficulty = Aquarium.get('game.difficulty');
+  const difficultyStorage = 'portfolio-game-difficulty';
+  let difficultyKey = difficulty.default;
+  try {
+    const saved = localStorage.getItem(difficultyStorage);
+    if (Object.hasOwn(difficulty.presets, saved)) difficultyKey = saved;
+  } catch {}
 
   const { clamp, lerp, rand, mix, css } = Aquarium;
   const num = (key, fallback) => {
@@ -221,6 +228,10 @@
 
   function bake(key, cw, ch, paint, scale) {
     let c = baked.get(key);
+    if (c) {
+      baked.delete(key);
+      baked.set(key, c);
+    }
     if (!c) {
       c = paintOn(cw, ch, paint, softCanvas(), scale);
       paintNow(c);
@@ -247,32 +258,80 @@
     ctx.drawImage(rock, -OVERLAP, -OVERLAP, view.w + OVERLAP * 2, view.h + OVERLAP * 2);
   }
 
-  /* Painting a piece of rock takes long enough to show, so what's coming is
-     painted ahead, a piece at a time, whenever the browser has a moment.
-     Only what's coming next, see paintNear. */
   const ahead = [];
-  let aheadBusy = false;
+  const priorityPaint = [];
+  const transitionPaint = [];
+  let paintRequest = null;
+  let paintCost = 4;
+  const idlePaint = typeof window.requestIdleCallback === 'function';
+
+  function nextPaintQueue() {
+    if (transitionPaint.length) return transitionPaint;
+    if (move) return null;
+    return priorityPaint.length ? priorityPaint : ahead;
+  }
+
+  function schedulePaint() {
+    if (paintRequest !== null || !running || !nextPaintQueue()?.length) return;
+    const next = deadline => {
+      paintRequest = null;
+      if (!running) return;
+      const queue = nextPaintQueue();
+      // Run one job at a time. A timed-out job can proceed on a busy page
+      // without releasing the entire queue into a single frame.
+      try {
+        if (queue?.length && (deadline.didTimeout || deadline.timeRemaining() >= paintCost)) runPaint(queue);
+      } finally {
+        schedulePaint();
+      }
+    };
+    paintRequest = idlePaint
+      ? window.requestIdleCallback(next, { timeout: move || priorityPaint.length ? 140 : 700 })
+      : setTimeout(() => next({ didTimeout: true }), 50);
+  }
+
+  function runPaint(queue) {
+    const started = performance.now();
+    queue.shift()();
+    paintCost = clamp(paintCost * 0.75 + (performance.now() - started) * 0.25, 1, 12);
+  }
+
+  function clearPaint() {
+    if (paintRequest !== null) {
+      if (idlePaint) window.cancelIdleCallback(paintRequest);
+      else clearTimeout(paintRequest);
+    }
+    paintRequest = null;
+    transitionPaint.length = priorityPaint.length = ahead.length = 0;
+    paintCost = 4;
+  }
 
   function paintAhead(...jobs) {
     ahead.push(...jobs);
-    if (aheadBusy) return;
-    aheadBusy = true;
-    const idle = window.requestIdleCallback
-      ? fn => requestIdleCallback(fn, { timeout: 500 })
-      : fn => setTimeout(fn, 120);
-    const next = () => {
-      const job = ahead.shift();
-      if (!job || !running) { ahead.length = 0; aheadBusy = false; return; }
-      job();
-      idle(next);
-    };
-    idle(next);
+    schedulePaint();
   }
 
-  /* As much of it as fits in `ms`, all at once: for when nobody can see. */
+  function paintNext(...jobs) {
+    priorityPaint.unshift(...jobs);
+    schedulePaint();
+  }
+
+  function paintForTransition(jobs) {
+    transitionPaint.length = 0;
+    transitionPaint.push(...jobs);
+    if (paintRequest !== null) {
+      if (idlePaint) window.cancelIdleCallback(paintRequest);
+      else clearTimeout(paintRequest);
+      paintRequest = null;
+    }
+    schedulePaint();
+  }
+
   function paintAheadNow(ms) {
     const until = performance.now() + ms;
-    while (ahead.length && performance.now() < until) ahead.shift()();
+    while ((priorityPaint.length || ahead.length) && performance.now() < until) {
+      runPaint(priorityPaint.length ? priorityPaint : ahead);
+    }
   }
 
   function bakeRock(key, paint) {
@@ -281,6 +340,36 @@
       ctx.translate(OVERLAP, OVERLAP);
       paint();
     });
+  }
+
+  let canvasDpr = 1;
+  let resolutionFrames = 0, slowFrames = 0;
+
+  function setCanvasResolution(dpr) {
+    canvasDpr = dpr;
+    canvas.width = Math.round(view.w * dpr);
+    canvas.height = Math.round(view.h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    resolutionFrames = slowFrames = 0;
+  }
+
+  function adjustCanvasResolution(adaptive, frameMs) {
+    if (!adaptive) {
+      if (canvasDpr !== view.dpr) setCanvasResolution(view.dpr);
+      resolutionFrames = slowFrames = 0;
+      return;
+    }
+    // Ignore suspended frames and leave isolated stalls out of the quality decision.
+    if (!frameMs || frameMs > 150 || document.hidden) {
+      resolutionFrames = slowFrames = 0;
+      return;
+    }
+    if (canvasDpr <= 1) return;
+    resolutionFrames++;
+    if (frameMs > 19) slowFrames++;
+    if (resolutionFrames < 36) return;
+    if (slowFrames >= 12) setCanvasResolution(Math.max(1, canvasDpr * 0.8));
+    resolutionFrames = slowFrames = 0;
   }
 
   function resize() {
@@ -292,13 +381,12 @@
     const size = `${view.w}x${view.h}@${view.dpr}`;
     if (resize.size !== size) {
       resize.size = size;
+      clearPaint();
       baked.clear();
       shapes.clear();
       near.clear();
     }
-    canvas.width = Math.round(view.w * view.dpr);
-    canvas.height = Math.round(view.h * view.dpr);
-    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    setCanvasResolution(view.dpr);
     layer.style.setProperty('--gap', gapH() + 'px');
     // on the root: the corner buttons, outside the layer, sit in the rock too
     document.documentElement.style.setProperty('--rock', border() + 'px');
@@ -375,10 +463,13 @@
   let level = null;          // the level he's in: crate, won
   const beaten = [];         // levels with every sublevel done
   const cleared = [];        // each level's sublevels done so far
+  const hardCleared = [];
+  const hookAchievement = $('game-hook-achievement');
+  let showHookAchievement = false;
   const bubbles = [];
   const kept = {};           // what mechanics keep for the whole run through the game
   let running = false;
-  let fading = false;        // going to black for a reset: he holds still
+  let fading = false;        // going to black for a reset or defeat: he holds still
   let inSettings = false;    // the settings are open: no input reaches the game
   let paused = false;        // ...and if it runs on a clock, everything waits
   let raf = 0;
@@ -387,6 +478,7 @@
   function setScene(name) {
     scene = name;
     layer.dataset.scene = name;
+    updateDifficultySetting();
   }
 
 /* src/assets/game/1-engine.scope/06-places.js */
@@ -402,19 +494,19 @@
   /* A room of level `i`: sublevel `n`, or left out, its last. A sublevel done
      already has its crate gone and its way on open. A level with all of them
      done is its last room with the title page, and the floor open as well. */
-  function makeLevel(i, n = lastSub(i)) {
+  function makeLevel(i, n = lastSub(i), review = isReview(i, n), fresh = false) {
     // a level not built yet has nothing to beat: it's open from the start
-    const review = isReview(i, n);
-    if (mechanicOf(i).notBuilt && !review) {
+    if (mechanicOf(i, n).notBuilt && !review) {
       cleared[i] = subsOf(i).map(() => true);
       beaten[i] = true;
     }
-    const done = review ? !!mechanicOf(i).notBuilt : isCleared(i, n);
-    const titled = !review && !!beaten[i] && n === lastSub(i);
+    const done = review ? !!mechanicOf(i, n).notBuilt : !fresh && isCleared(i, n);
+    const titled = !fresh && !review && !!beaten[i] && n === lastSub(i);
     const lv = {
       i,
       n,
       review,
+      balance: difficulty.presets[difficultyKey],
       won: done,
       titled,
       wonAt: done ? -99 : 0,
@@ -423,7 +515,6 @@
       gone: { right: done, bottom: titled },   // its rock has come apart
       openAt: { right: -99, bottom: -99 },
       breaks: {},
-      glowAt: {},        // when each opening began to glow
       debris: []
     };
     if (!done) {
@@ -434,7 +525,9 @@
         lv.reviewScenario = reviewScenario;
         lv.reviewInvulnerable = reviewInvulnerable;
       }
-      mechanicOf(i).setup(lv, sub);
+      mechanicOf(i, n).setup(lv, sub);
+    } else if (!titled && !review) {
+      mechanicOf(i, n).revisit?.(lv);
     }
     return lv;
   }
@@ -462,6 +555,7 @@
        continuous        held movement keys are passed to steer as a direction
        angle(room)       additional rotation for the free fish renderer
        hideGoal(room)    replace the default goal with mechanic-specific UI
+       canEnterLeft    light a left entrance the mechanic handles while holding Fish
        hat(room)         override the worn hat, including null
        rightWall(room)   replace the right collision wall with these boxes
        aimExit(room,x,y) redirect the cursor through a custom opening
@@ -493,15 +587,37 @@
      When the room is solved it calls game.beatRoom(). */
   const mechanics = {};
 
-  const mechanicOf = i => mechanics[levels[i] && levels[i].mechanic] || mechanics.crate;
+  function mechanicName(i, n) {
+    const world = levels[i];
+    const sub = world?.sublevels?.[n];
+    if (sub?.review && world.mechanic === 'airship' && reviewScenario === 1) return 'octopus';
+    return sub?.mechanic || world?.mechanic || 'crate';
+  }
+  const mechanicOf = (i, n) => mechanics[mechanicName(i, n)] || mechanics.crate;
+
+  function world3Playstyle(stats) {
+    if (stats.airshipCleared && stats.caveCleared && stats.octopusCleared) {
+      if (stats.airshipSwept && stats.caveSwept) return 'Frenzy Fish';
+      if (stats.airshipBossOnly && stats.caveBossOnly) return 'Pacifist';
+    }
+    if (stats.caveCleared && stats.caveStealth) return 'Stealthy Assassin';
+    return 'Balanced';
+  }
+
+  function world3StatValues(stats) {
+    if (!stats) return ['—', '—', '—', '—', '—'];
+    const seconds = Math.round(stats.timePlayed);
+    const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    return [time, stats.enemiesKilled, Math.round(stats.damageDealt), Math.round(stats.damageTaken), world3Playstyle(stats)];
+  }
 
   /* A finished room whose water gives way to the project's title page. */
-  const showsPage = lv => lv.titled && !mechanicOf(lv.i).notBuilt;
+  const showsPage = lv => lv.titled && !mechanicOf(lv.i, lv.n).notBuilt;
 
   /* The mechanic that has him just now, if one does. */
   function holder() {
     if (scene !== 'level' || !level || move || fading) return null;
-    const m = mechanicOf(level.i);
+    const m = mechanicOf(level.i, level.n);
     return m.holds && m.holds(level) ? m : null;
   }
 
@@ -510,15 +626,15 @@
     const dx = (to.x - fish.x) * k, dy = (to.y - fish.y) * k;
     fish.x += dx;
     fish.y += dy;
-    fish.vx = dx / Math.max(dt, 0.001);
-    fish.vy = dy / Math.max(dt, 0.001);
+    fish.vx = to.stationary ? 0 : dx / Math.max(dt, 0.001);
+    fish.vy = to.stationary ? 0 : dy / Math.max(dt, 0.001);
     fish.dash = null;
     if (to.facing) fish.facing = to.facing;
   }
 
   /* A mechanic's rock for a room, baked as all one piece of stone. */
   function customRock(lv, open = lv.gone.right) {
-    const m = mechanicOf(lv.i);
+    const m = mechanicOf(lv.i, lv.n);
     return m.rock ? m.rock(lv, open) : null;
   }
 
@@ -535,21 +651,82 @@
 
   /* Where a room's walls are: where the rock starts on each side. */
   function wallsOf(lv) {
-    const m = mechanicOf(lv.i);
+    const m = mechanicOf(lv.i, lv.n);
     const inset = !lv.titled && m.inset && m.inset(lv);
     return inset || { x: border(), top: borderTop(), y: border() };
   }
 
+  function drawAimCursor() {
+    const { x, y, inside } = pointer;
+    if (!inside) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    for (let i = 0; i < 4; i++) {
+      ctx.moveTo(6, 0);
+      ctx.lineTo(19, 0);
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#4a230e';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.strokeStyle = '#ff963e';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* Reverse the component into the surface and keep a little of the glide
+     along it. Mechanics with their own collision geometry use this too. */
+  function rebound(actor, nx, ny) {
+    const speed = actor.vx * nx + actor.vy * ny;
+    if (speed >= 0) return false;
+    actor.vx = actor.vx * 0.42 - nx * speed * 1.12;
+    actor.vy = actor.vy * 0.42 - ny * speed * 1.12;
+    actor.dash = null;
+    sound()?.thump?.();
+    return true;
+  }
+
   const engineForMechanics = {
+    paintFish: drawFish,
+    warmKelpFish,
+    drawAimCursor,
+    testBuild: data.test_build,
+    keyDir: () => keyDir(),
+    paintLevelWater: (i, alpha) => water(0.05, 0.3, tintOf(i), alpha),
+    paintVisionSpeech: (...args) => mechanics['shark-cave'].visionSpeech(...args),
+    paintVisionGround: (...args) => mechanics['shark-cave'].visionGround(...args),
+    paintCaveHealth: (...args) => mechanics['shark-cave'].paintHealth(...args),
+    paintFallenEye: (...args) => mechanics['apoc-express'].paintFallenEye(...args),
+    paintApocCreature: (...args) => mechanics['apoc-express'].paintCreature(...args),
+    makeRock: (points, rough, seed, span, perimeter) => rockShape(points, rough, rockAmp(), seed, span, perimeter),
+    paintRock: drawRock,
+    rockAmplitude: () => rockAmp(),
+    rockWorkerSource: dark => [hash, wobble, rockShape, strokeFace, paintRockSurface,
+      `const rockColors = ${JSON.stringify(rockPalette(dark))};`].join('\n'),
+    bake,
+    capture: (w, h, paint, canvas) => paintOn(w, h, paint, canvas, 2),
     get platePad() { return STONE_PAD; },
     get ctx() { return ctx; },        // always ask: it isn't always the same one
     get clock() { return clock; },
+    get balance() { return difficulty.presets[difficultyKey]; },
     get aim() { return { x: pointer.x, y: pointer.y, inside: pointer.inside, firing: pointer.down !== null }; },
     get nose() { return fishLen() * 0.49; },
-    mouthLight: (x, y, reach) => mouthLight(x, y, reach),
-    get fish() { return { x: fish.x, y: fish.y, vx: fish.vx, vy: fish.vy }; },
+    mouthLight,
+    get fish() { return { x: fish.x, y: fish.y, vx: fish.vx, vy: fish.vy, len: fishLen() }; },
     get view() { return { w: view.w, h: view.h, dpr: view.dpr }; },
     num, clamp, lerp, rand,
+    rebound,
+    playerDamage: amount => amount * debugDamage,
+    world3Stats(room) {
+      const fresh = () => ({ timePlayed: 0, enemiesKilled: 0, damageDealt: 0, damageTaken: 0 });
+      room.world3Stats = room.review ? fresh() : (kept.world3Stats ??= fresh());
+      return room.world3Stats;
+    },
+    world3StatValues,
     sound,
     puff: (x, y, size) => puff(x, y, size),
     slowFish(k) { fish.vx *= k; fish.vy *= k; },
@@ -559,13 +736,45 @@
       bakePassage(true, length, width, pad);
     },
     prepareRoom: () => paintNear(here),
+    paintNext,
     breakRightWall: room => startBreak(room, 'right'),
+    stepWallBreak: stepBreaks,
+    paintWallBreak(room) {
+      drawCracks(room);
+      drawDebris(room);
+    },
     levelNumber: i => levels[i].number,
     nextStream(room, stream, title, fork) {
       const lv = { ...makeLevel(room.i, room.n), stream };
       begin('tunnel', { kind: 'level', i: room.i, lv }, room.review ? roomName(room.i, room.n) : title, levels[room.i].title, false, false, fork);
     },
+    nextRoom(room, { review = room.review, transition = false, seaEntry } = {}) {
+      const n = review && isReview(room.i, room.n) ? room.reviewScenario + 1 : room.n + 1;
+      if (room.review !== review || n >= subsOf(room.i).length) return false;
+      const to = { kind: 'level', i: room.i, n, lv: makeLevel(room.i, n, review) };
+      if (seaEntry) mechanicOf(room.i, n).seaEntry?.(to.lv, seaEntry);
+      if (transition) begin('tunnel', to, roomName(room.i, n), levels[room.i].title);
+      else arrive(to);
+      return true;
+    },
+    enterFinale(room, stats) {
+      const n = lastSub(room.i);
+      const lv = makeLevel(room.i, n, room.review, true);
+      lv.octopusStats = stats;
+      if (!room.review) kept.octopusStats = stats;
+      begin('tunnel', { kind: 'level', i: room.i, n, lv }, 'Boss Defeated', levels[room.i].title);
+    },
     goBack: () => goBack(),
+    airshipSea: () => mechanics.airship.seaEnvironment,
+    returnToSea(room, pose) {
+      const n = room.i === current ? room.n - 1 : -1;
+      if (n < 0 || mechanicName(room.i, n) !== 'airship') return false;
+      const lv = makeLevel(room.i, n, room.review);
+      mechanicOf(room.i, n).revisit(lv, pose);
+      arrive({ kind: 'level', i: room.i, n, lv });
+      return true;
+    },
+    goBackWorld,
     resetRoom: () => fadeReset(),
     fade: (on, seconds) => setFade(on, seconds),
     kept,                             // emptied when the game starts over
@@ -575,6 +784,8 @@
     borderTop: () => borderTop(),
     fullLen: () => fullLen(),
     gapH: () => gapH(),
+    holeW: () => holeW(),
+    tunnelTitleX,
     softCanvas: () => softCanvas(),
     stoneBehind: (el, seed) => stoneBehind(el, seed),
     plate: plateOf,
@@ -634,6 +845,7 @@
   const roomSize = { scroll: 0, most: 0, client: 0, height: 0, top: null };
 
   function measureRoom() {
+    if (room.hidden) return;
     roomSize.scroll = room.scrollTop;
     roomSize.client = room.clientHeight;
     roomSize.height = room.scrollHeight;
@@ -659,7 +871,9 @@
     level = to.kind === 'level' ? to.lv : null;
     if (to.kind !== 'start') current = to.i;
     setScene(to.kind);
-    if (!level || !mechanicOf(level.i).deferPaintNear?.(level)) paintNear(to);
+    if (level) mechanicOf(level.i, level.n).arrived?.(level);
+    warmNextRoom(to);
+    if (!level || !mechanicOf(level.i, level.n).deferPaintNear?.(level)) paintNear(to);
   }
 
   /* The details room: the project's own detail page, borrowed from the
@@ -674,8 +888,11 @@
       roomBody.appendChild(article);
       article.hidden = false;
     }
+    const hidden = room.hidden;
+    room.hidden = false;
     room.scrollTop = 0;
     measureRoom();
+    room.hidden = hidden;
   }
 
   function emptyRoom() {
@@ -717,12 +934,16 @@
     const off = view.w / 2 - fish.x;
     const side = hurry && Math.abs(off) > 4 ? Math.sign(off) : fish.flip >= 0 ? 1 : -1;
     const p1 = entry(to, how);
-    const handoff = across && to.kind === 'level' ? mechanicOf(to.i).entrySpeed?.(to.lv) || 0 : 0;
+    const handoff = across && to.kind === 'level' ? mechanicOf(to.i, to.lv.n).entrySpeed?.(to.lv) || 0 : 0;
+    const sizeOf = place => place.kind === 'level' && mechanicOf(place.i, place.lv.n).transitionFishLength?.(place.lv);
+    const fromLen = sizeOf(here), toLen = sizeOf(to);
+    const fishSizes = fromLen || toLen ? [fromLen || fishLen(), toLen || fullLen()] : null;
+    if (to.kind === 'room') fillRoom(to.i);
     move = {
       kind, fork, from: here, to, dur, at: clock,
       across, size, length: Math.round(size * long), dir,
       p0: { x: fish.x, y: fish.y },
-      p1, handoff,
+      p1, handoff, fishSizes,
       c0: waterOf(here, ends[0]),
       c1: waterOf(to, ends[1]),
       crossColors: across ? [here, to].map(place => ['top', 'bottom'].map(edge => waterOf(place, edge))) : null,
@@ -738,7 +959,7 @@
     fish.vx = fish.vy = 0;
     brain.goTo = brain.target = brain.hovered = brain.roll = null;
     brain.nextRoll = 0;
-    if (to.kind === 'room') fillRoom(to.i);
+    warmTransition(move);
     setScene(kind);
     if (across) {
       hud.tunnelTop.textContent = top || '';
@@ -756,6 +977,7 @@
     fish.vy = m.kind === 'rise' ? -60 : 0;
     if (m.from.kind === 'room') emptyRoom();
     arrive(m.to);
+    schedulePaint();
   }
 
   function tintOf(i) {
@@ -778,7 +1000,7 @@
   layer.addEventListener('pointerleave', () => { pointer.inside = false; });
 
   layer.addEventListener('pointerdown', event => {
-    if (!running || inSettings || event.button !== 0) return;
+    if (!running || inSettings || hookAchievement.open || event.button !== 0) return;
     if (event.target.closest && event.target.closest(interactive)) return;
     pointer.x = event.clientX;
     pointer.y = event.clientY;
@@ -802,13 +1024,20 @@
   const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
                  a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1] };
 
+  const downKeys = new Set();
   document.addEventListener('keydown', event => {
-    if (!running || inSettings || scene === 'room') return;
-    if (event.target.closest && event.target.closest('input, textarea, select')) return;
     const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    const fresh = !event.repeat && !downKeys.has(k);
+    downKeys.add(k);
+    if (!running || inSettings || hookAchievement.open || scene === 'room') return;
+    if (event.target.closest && event.target.closest('input, textarea, select')) return;
     if (KEYS[k]) pointer.keyed = true;   // he stops following the mouse until it moves
     const held = holder();
     if (held) {
+      if (fresh && held.action?.(level, k)) {
+        event.preventDefault();
+        return;
+      }
       if (KEYS[k]) {
         event.preventDefault();
         if (held.continuous) keys.add(k);
@@ -825,10 +1054,12 @@
     }
   });
   document.addEventListener('keyup', event => {
-    keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key);
+    const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    keys.delete(k);
+    downKeys.delete(k);
   });
 
-  window.addEventListener('blur', () => { keys.clear(); pointer.down = null; });
+  window.addEventListener('blur', () => { keys.clear(); downKeys.clear(); pointer.down = null; });
 
   function keyDir() {
     let x = 0, y = 0;
@@ -841,7 +1072,7 @@
     if (scene === 'room') { swimTo(tx, ty); return; }
     if (move || fish.cool > 0) return;
     if (scene !== 'start' && scene !== 'level' && scene !== 'room') return;
-    const exitAim = scene === 'level' && !level.won && mechanicOf(level.i).aimExit?.(level, tx, ty);
+    const exitAim = scene === 'level' && !level.won && mechanicOf(level.i, level.n).aimExit?.(level, tx, ty);
     if (exitAim) [tx, ty] = exitAim;
     let dx = tx - fish.x, dy = ty - fish.y;
     const d = Math.hypot(dx, dy);
@@ -858,6 +1089,15 @@
   // ------------------------------------------------------------- swimming --
 
   function swim(dt) {
+    if (!fish.dash && fish.bounceUntil > clock) {
+      const drag = Math.exp(-5 * dt);
+      fish.vx *= drag;
+      fish.vy *= drag;
+      fish.x += fish.vx * dt;
+      fish.y += fish.vy * dt;
+      if (Math.abs(fish.vx) > 30) fish.facing = Math.sign(fish.vx);
+      return;
+    }
     if (scene === 'room') { swimRoom(dt); return; }
     const max = num('swim_speed', 520);
     if (fish.cool > 0) fish.cool -= dt;
@@ -1116,7 +1356,7 @@
     const band = Math.max(b * 4, 60);
     if (scene === 'start' && x > w - wallW() && Math.abs(y - h / 2) < g) return [w + fishLen(), h / 2];
     if (scene === 'level') {
-      const m = mechanicOf(level.i);
+      const m = mechanicOf(level.i, level.n);
       const target = !level.won && m.aimExit?.(level, x, y);
       if (target) return target;
       if (x < band && Math.abs(y - h / 2) < g) return [-fishLen(), h / 2];
@@ -1150,7 +1390,7 @@
       side(-far, -far, w + far, inner.top);        // top
       side(-far, -far, b, h / 2 - g);              // left, open: the way back
       side(-far, h / 2 + g, b, h + far);
-      const right = !level.won && mechanicOf(level.i).rightWall?.(level);
+      const right = !level.won && mechanicOf(level.i, level.n).rightWall?.(level);
       if (right) {
         for (const box of right) side(box.l, box.t, box.r, box.b);
       } else if (level.opened.right) {                    // right, once it's broken open
@@ -1161,7 +1401,7 @@
         side(-far, h - foot, w / 2 - hole, h + far);
         side(w / 2 + hole, h - foot, w + far, h + far);
       } else side(-far, h - foot, w + far, h + far);
-      for (const box of mechanicOf(level.i).solids(level)) side(box.l, box.t, box.r, box.b, box);
+      for (const box of mechanicOf(level.i, level.n).solids(level)) side(box.l, box.t, box.r, box.b, box);
     } else if (scene === 'room') {
       const b = border();
       const hole = holeW() / 2;
@@ -1176,23 +1416,30 @@
 
   function collide() {
     const hw = halfW(), hh = halfH();
-    // a dash that has only just run out still counts: he's still going fast
-    const dash = fish.dash || (clock - fish.dashEnd < 0.15 ? fish.lastDash : null);
+    // A dash that has only just run out can still be the impact that
+    // reached this wall. Clear it on contact so corners play one thump.
     for (const r of walls()) {
-      const ox = Math.min(fish.x + hw, r.r) - Math.max(fish.x - hw, r.l);
-      const oy = Math.min(fish.y + hh, r.b) - Math.max(fish.y - hh, r.t);
+      const left = fish.x + hw - r.l, right = r.r - (fish.x - hw);
+      const top = fish.y + hh - r.t, bottom = r.b - (fish.y - hh);
+      const ox = Math.min(left, right), oy = Math.min(top, bottom);
       if (ox <= 0 || oy <= 0) continue;
+      const dash = fish.dash || (clock - fish.dashEnd < 0.15 ? fish.lastDash : null);
+      const roomDash = scene === 'room' && brain.goTo;
+      const pass = r.thing?.touch(!!dash, dash);
+      if (pass && !dash && !roomDash) continue;
 
-      if (r.thing && r.thing.touch(!!dash, dash)) continue;
-
-      if (ox < oy) {
-        fish.x += fish.x < (r.l + r.r) / 2 ? -ox : ox;
-        fish.vx = 0;
+      const nx = ox < oy ? left < right ? -1 : 1 : 0;
+      const ny = ox < oy ? 0 : top < bottom ? -1 : 1;
+      fish.x += nx * ox;
+      fish.y += ny * oy;
+      if ((dash || roomDash) && rebound(fish, nx, ny)) {
+        fish.bounceUntil = clock + 0.24;
+        fish.lastDash = null;
+        brain.goTo = null;
       } else {
-        fish.y += fish.y < (r.t + r.b) / 2 ? -oy : oy;
-        fish.vy = 0;
+        if (nx && fish.vx * nx < 0) fish.vx = 0;
+        if (ny && fish.vy * ny < 0) fish.vy = 0;
       }
-      if (fish.dash) { fish.dash = null; fish.vx *= 0.2; fish.vy *= 0.2; }
     }
   }
 
@@ -1204,7 +1451,15 @@
     if (!cleared[current]) cleared[current] = [];
     cleared[current][level.n] = true;
     beaten[current] = subsOf(current).every((sub, n) => sub.review || isCleared(current, n));
+    if (!Portfolio.fishHook.earned && level.balance === difficulty.presets.hard) {
+      (hardCleared[current] ??= [])[level.n] = true;
+      if (levels.every((_, i) => subsOf(i).every((sub, n) => sub.review || hardCleared[i]?.[n]))) {
+        Portfolio.fishHook.unlock();
+        showHookAchievement = true;
+      }
+    }
     level.titled = beaten[current] && level.n === lastSub(current);
+    updateDifficultySetting();
   }
 
   /* What a room is called: `Level 1.2`, or just `Level 1` once it's the
@@ -1213,7 +1468,7 @@
     const titled = beaten[i] && n === lastSub(i);
     const levelName = 'Level ' + levels[i].number;
     if (isReview(i, n)) return levelName + '.0';
-    return levelName + (titled || mechanicOf(i).wholeLevel ? '' : '.' + (n + (isReview(i, 0) ? 0 : 1)));
+    return levelName + (titled || mechanicOf(i, n).wholeLevel ? '' : '.' + (n + (isReview(i, 0) ? 0 : 1)));
   }
 
   function enterLevel(i, n, back = false) {
@@ -1226,8 +1481,14 @@
      sublevel before, and from its first, the level before. */
   function goBack() {
     const i = current, n = level.n;
-    if (!beaten[i] && n > 0) enterLevel(i, n - 1, true);
-    else if (i > 0) enterLevel(i - 1, lastSub(i - 1), true);
+    if (level.review && !isReview(i, n)) enterLevel(i, 0, true);
+    else if (n > 0 && (!beaten[i] || mechanicOf(i, n - 1).revisit)) enterLevel(i, n - 1, true);
+    else goBackWorld();
+  }
+
+  function goBackWorld() {
+    const i = current;
+    if (i > 0) enterLevel(i - 1, lastSub(i - 1), true);
     else begin('tunnel', { kind: 'start' }, data.back_kicker, data.title, true);
   }
 
@@ -1237,7 +1498,7 @@
     const i = current, n = level.n;
     if (n < lastSub(i)) { enterLevel(i, n + 1); return; }
     const next = i + 1;
-    if (next >= levels.length) begin('tunnel', { kind: 'start' }, data.end_kicker, data.end_title);
+    if (next >= levels.length) begin('tunnel', { kind: 'start', completedFrom: { i, lv: level } }, data.end_kicker, data.end_title);
     else enterLevel(next, beaten[next] ? lastSub(next) : 0);
   }
 
@@ -1245,11 +1506,14 @@
   function exits() {
     const { w, h } = view;
     if (scene === 'start' && fish.x > w - wallW() * 0.45) {
-      if (levels.length) enterLevel(0, beaten[0] ? lastSub(0) : 0);
+      if (here.completedFrom) {
+        const { i, lv } = here.completedFrom;
+        begin('tunnel', { kind: 'level', i, lv }, roomName(i, lv.n), levels[i].title, true);
+      } else if (levels.length) enterLevel(0, beaten[0] ? lastSub(0) : 0);
     } else if (scene === 'level') {
       // he follows the cursor only so close, so it's enough to be into the
       // opening: the walls keep him out of it everywhere else
-      const m = mechanicOf(level.i);
+      const m = mechanicOf(level.i, level.n);
       if (!level.won && m.exit?.(level)) return;
       if (fish.x - halfW() * 0.6 < border()) {
         goBack();
@@ -1259,15 +1523,16 @@
         begin('dive', { kind: 'room', i: current });
       }
     } else if (scene === 'room' && fish.y - halfH() * 0.6 < borderTop()) {
-      begin('rise', { kind: 'level', i: current, lv: makeLevel(current) });
+      begin('rise', { kind: 'level', i: current, lv: makeLevel(current, here.returnSub) });
     }
   }
 
 /* src/assets/game/1-engine.scope/13-bubbles.js */
   // ------------------------------------------------------------- bubbles --
 
-  function puff(x, y, size) {
-    bubbles.push({ x, y, r: rand(2, 5) * size, vx: rand(-20, 20), vy: rand(-70, -30),
+  function puff(x, y, size, angle = 0) {
+    const sway = rand(-20, 20), rise = rand(-70, -30);
+    bubbles.push({ x, y, r: rand(2, 5) * size, vx: Math.cos(angle) * sway, vy: rise,
                    born: clock, life: rand(0.8, 1.6) });
     if (bubbles.length > 160) bubbles.shift();
   }
@@ -1347,7 +1612,7 @@
      said: past its ends a face runs dead straight, so that the rock of the
      place and of the passage joining it lie on the same line where they
      overlap. */
-  function rockShape(pts, rough, amp, seed, span = null) {
+  function rockShape(pts, rough, amp, seed, span = null, perimeter) {
     const n = pts.length;
     const R = 24;
     const outline = new Path2D();
@@ -1359,6 +1624,7 @@
       if (first) { outline.moveTo(x, y); first = false; } else outline.lineTo(x, y);
       if (face) face.push([x, y]);
       last = [x, y];
+      if (perimeter) perimeter.push(last);
     };
 
     for (let i = 0; i < n; i++) {
@@ -1415,7 +1681,7 @@
     return { outline, faces, out: area > 0 ? 1 : -1, pts };
   }
 
-  function strokeFace(face) {
+  function strokeFace(ctx, face) {
     ctx.beginPath();
     ctx.moveTo(face[0][0], face[0][1]);
     for (let i = 1; i < face.length; i++) ctx.lineTo(face[i][0], face[i][1]);
@@ -1425,8 +1691,16 @@
   /* Draw a piece: its shadow on the water, the stone, the light along its
      face, and the pits and pebbles in it. `dark` 0–1 takes the light down
      with depth. */
-  function drawRock(shape, seed, dark = 0) {
-    const tone = c => css(mix(c, '#000000', dark * 0.55));
+  function rockPalette(dark) {
+    return Object.fromEntries(Object.entries(ROCK).map(([key, color]) =>
+      [key, css(mix(color, '#000000', dark * 0.55))]));
+  }
+
+  function drawRock(shape, seed, dark = 0, tile = null) {
+    paintRockSurface(ctx, shape, seed, rockPalette(dark), tile);
+  }
+
+  function paintRockSurface(ctx, shape, seed, colors, tile) {
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -1436,22 +1710,22 @@
     for (const [wid, a] of [[46, 0.07], [28, 0.09], [14, 0.12]]) {
       ctx.strokeStyle = `rgba(0, 8, 12, ${a})`;
       ctx.lineWidth = wid;
-      shape.faces.forEach(strokeFace);
+      shape.faces.forEach(face => strokeFace(ctx, face));
     }
 
-    ctx.fillStyle = tone(ROCK.deep);
+    ctx.fillStyle = colors.deep;
     ctx.fill(shape.outline);
     ctx.clip(shape.outline);
 
     // lighter towards the face it shows the water: layers of light along
     // the face, each narrower, so the stone rounds off towards its edge
-    const layers = [[110, ROCK.base, 0.55], [72, ROCK.base, 0.6], [46, ROCK.mid, 0.55],
-                    [26, ROCK.mid, 0.6], [12, ROCK.light, 0.55], [4, ROCK.rim, 0.55]];
+    const layers = [[110, colors.base, 0.55], [72, colors.base, 0.6], [46, colors.mid, 0.55],
+                    [26, colors.mid, 0.6], [12, colors.light, 0.55], [4, colors.rim, 0.55]];
     for (const [wid, c, a] of layers) {
       ctx.globalAlpha = a;
-      ctx.strokeStyle = tone(c);
+      ctx.strokeStyle = c;
       ctx.lineWidth = wid;
-      shape.faces.forEach(strokeFace);
+      shape.faces.forEach(face => strokeFace(ctx, face));
     }
     ctx.globalAlpha = 1;
 
@@ -1462,6 +1736,12 @@
     }
     if (x0 < x1 || y0 < y1) {
       x0 -= 90; y0 -= 90; x1 += 90; y1 += 90;
+      if (tile) {
+        x0 = Math.max(x0, tile.x - 18);
+        y0 = Math.max(y0, tile.y - 18);
+        x1 = Math.min(x1, tile.x + tile.w + 18);
+        y1 = Math.min(y1, tile.y + tile.h + 18);
+      }
       const cell = 46;
       for (let gx = Math.floor(x0 / cell); gx <= Math.ceil(x1 / cell); gx++) {
         for (let gy = Math.floor(y0 / cell); gy <= Math.ceil(y1 / cell); gy++) {
@@ -1624,16 +1904,14 @@
 /* src/assets/game/1-engine.scope/16-start-room.js */
   // ------------------------------------------------------------ the start --
 
-  /* The light in the mouth of a tunnel, coming from the edge of the screen at
-     (x, y). All of it is drawn, the half past the edge too: as the place
-     slides away that half comes on screen, over the tunnel's water, so the
-     light has no edge where the place ends. It goes under the rock. */
-  function mouthLight(x, y, reach) {
-    const pulse = 0.5 + Math.sin(clock * 2.4) * 0.5;
+  /* Available entrances are lit only in their stationary room. */
+  function mouthLight(x, y, reach, intensity = 1) {
+    if (move || fading || reach <= 0 || intensity <= 0) return;
+    const pulse = Portfolio.reduceMotion.matches ? 0.5 : 0.5 + Math.sin(clock * 2.4) * 0.5;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const glow = ctx.createRadialGradient(x, y, 0, x, y, reach);
-    glow.addColorStop(0, `rgba(255, 186, 120, ${0.10 + pulse * 0.08})`);
+    glow.addColorStop(0, `rgba(255, 186, 120, ${(0.10 + pulse * 0.08) * intensity})`);
     glow.addColorStop(1, 'rgba(255, 186, 120, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(x - reach, y - reach, reach * 2, reach * 2);
@@ -1651,7 +1929,7 @@
     const far = 90;
     const amp = clamp(wallW() * 0.16, 10, 22);
 
-    mouthLight(w, cy, wallW() + g * 1.6);
+    if (levels.length) mouthLight(w, cy, wallW() + g * 1.6);
 
     const upper = shapeOf('coral-up', () => rockShape(
       [[w + far, -far], [x0, -far], [x0, cy - g], [w + far, cy - g]],
@@ -1744,8 +2022,29 @@
     const seed = 5 + lv.i * 3;
     const custom = !lv.titled && customRock(lv);
     if (custom) return bakeOutlines(custom.key, custom.outlines, lv.i);
-    return bakeRock(`level${lv.i}:${lv.gone.right}:${lv.gone.bottom}`,
-                    () => levelRock(lv).forEach(piece => drawRock(piece, seed)));
+    const finishRoom = mechanicName(lv.i, lv.n) === 'octopus-finale';
+    return bakeRock(`level${lv.i}:${lv.gone.right}:${lv.gone.bottom}:${finishRoom}`, () => {
+      const shapes = levelRock(lv);
+      shapes.forEach(piece => drawRock(piece, seed));
+      if (!finishRoom) return;
+      // Let the lip shadows fade into the passage over the same distance
+      // that its own shadows fade out. The solid rock stays opaque.
+      const { w, h } = view;
+      const clear = new Path2D();
+      clear.rect(-OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
+      shapes.forEach(shape => clear.addPath(shape.outline));
+      ctx.save();
+      ctx.clip(clear, 'evenodd');
+      ctx.globalCompositeOperation = 'destination-out';
+      for (const [outer, inner] of [[-OVERLAP, 0], [w + OVERLAP, w]]) {
+        const fade = ctx.createLinearGradient(outer, 0, inner, 0);
+        fade.addColorStop(0, '#000');
+        fade.addColorStop(1, 'transparent');
+        ctx.fillStyle = fade;
+        ctx.fillRect(Math.min(outer, inner), 0, OVERLAP, h);
+      }
+      ctx.restore();
+    });
   }
 
   function frameOf(lv) {
@@ -1765,14 +2064,17 @@
     stepBreaks(lv);
     const right = lv.opened.right, bottom = lv.opened.bottom;
 
-    const m = mechanicOf(lv.i);
+    const m = mechanicOf(lv.i, lv.n);
     if (m.under) m.under(lv);
 
-    // the way back is always lit, and the way on once it's open: while it's
-    // breaking it has a light of its own (drawOpeningGlow)
-    const reach = wallsOf(lv).x + g * 1.6;
-    if (lv.won || !m.hideLeftMouth?.(lv)) mouthLight(0, cy, reach);
-    if (right && lv.glowAt.right === undefined) mouthLight(w, cy, reach);
+    const free = !m.holds?.(lv);
+    const wall = wallsOf(lv);
+    const reach = wall.x + g * 1.6;
+    if ((free && (!m.hideLeftMouth?.(lv) || lv.won)) || m.canEnterLeft?.(lv)) mouthLight(0, cy, reach);
+    if (free) {
+      if (right) mouthLight(w, cy, reach);
+      if (bottom) mouthLight(w / 2, h, wall.y + H * 1.6);
+    }
 
     // one seed for all of it, so the pits stay put when the wall is cut up
     const offset = !lv.titled && m.rockOffset?.(lv);
@@ -1787,7 +2089,6 @@
                          || y < b * 3;   // the title and the buttons in the top wall
     if (lv.titled || !customRock(lv)) coralOn(shapeOf('solid' + lv.i, () => solidRock(lv)), 9, seed, 0.7, clear);
 
-    drawOpeningGlow(lv);
     drawCracks(lv);
     drawDebris(lv);
 
@@ -1944,7 +2245,6 @@
     }
     lv.crumbled = true;
     lv.breaks[which] = { at: clock, cracks, pieces, formed: false };
-    lv.glowAt[which] = clock;
   }
 
   /* Moves a break along. */
@@ -1971,7 +2271,8 @@
   /* Each piece as a little picture of the wall it was. */
   function cutPieces(lv, br, seed) {
     const { w, h, dpr } = view;
-    const wall = bakeLevel(lv);
+    const texture = mechanicOf(lv.i, lv.n).breakWallTexture?.(lv);
+    const wall = texture ? null : bakeLevel(lv);
     for (const d of br.pieces) {
       const xs = d.pts.map(p => p[0]), ys = d.pts.map(p => p[1]);
       const x0 = Math.min(...xs) - 1, y0 = Math.min(...ys) - 1;
@@ -1986,7 +2287,8 @@
       d.pts.forEach(([x, y], n) => (n ? c.lineTo(x + d.x, y + d.y) : c.moveTo(x + d.x, y + d.y)));
       c.closePath();
       c.clip();
-      c.drawImage(wall, -OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
+      if (texture) c.drawImage(...texture);
+      else c.drawImage(wall, -OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
       d.img = img; d.x0 = x0; d.y0 = y0; d.bw = bw; d.bh = bh;
       d.born = br.at;
       lv.debris.push(d);
@@ -2010,41 +2312,6 @@
     paint();
     ctx = main;
     return c;
-  }
-
-  /* A soft warm light from behind the rock as an opening breaks, the same as
-     the one in the mouth of the start's passage: it comes up as the cracks
-     spread and the pieces loosen, then goes on pulsing until he goes into a
-     tunnel or shaft, when it goes out quickly. `glowAt` belongs to this visit: a room he comes back to is made
-     afresh, and doesn't glow again. */
-  const GLOW_OUT = 0.3;      // seconds for the light to go out as he leaves
-
-  function drawOpeningGlow(lv) {
-    const { w, h } = view;
-    const wall = wallsOf(lv);
-    const rise = CRACK + RUMBLE;
-    const leaving = move && move.from.lv === lv ? clock - move.at : -1;
-    if (leaving >= GLOW_OUT) return;
-    const out = leaving < 0 ? 1 : 1 - smooth(leaving / GLOW_OUT);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const which of ['right', 'bottom']) {
-      if (lv.glowAt[which] === undefined) continue;
-      const age = clock - lv.glowAt[which];
-      const level = smooth(age / rise) * out;
-      const right = which === 'right';
-      // from the edge of the screen, like the light in any tunnel's mouth
-      const x = right ? w : w / 2, y = right ? h / 2 : h;
-      const r = (right ? gapH() : holeW()) * 1.5 + (right ? wall.x : wall.y);
-      const pulse = 0.72 + Math.sin(clock * 2.4) * 0.28;
-      const glow = ctx.createRadialGradient(x, y, 0, x, y, r);
-      glow.addColorStop(0, `rgba(255, 186, 120, ${0.34 * level * pulse})`);
-      glow.addColorStop(0.5, `rgba(255, 186, 120, ${0.12 * level * pulse})`);
-      glow.addColorStop(1, 'rgba(255, 186, 120, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    ctx.restore();
   }
 
   function drawCracks(lv) {
@@ -2148,6 +2415,7 @@
 
   function roomFrame(i) {
     const bar = barPlace();
+    mouthLight(view.w / 2, 0, borderTop() + holeW() * 0.8);
     stampBaked(bakeRoom(i, !!bar));
     const dark = clamp(roomDepth() - 0.4, 0, 1) * 0.55;
     if (dark > 0) {
@@ -2285,14 +2553,36 @@
 /* src/assets/game/1-engine.scope/21-fish.js */
   // ------------------------------------------------------------ the fish --
 
+  const kelpSheets = new WeakMap();
+
+  function kelpSheet(sheet) {
+    let tinted = kelpSheets.get(sheet);
+    if (!tinted) {
+      tinted = softCanvas();
+      tinted.width = sheet.width;
+      tinted.height = sheet.height;
+      const pen = tinted.getContext('2d');
+      pen.filter = 'saturate(0.5)';
+      pen.drawImage(sheet, 0, 0);
+      paintNow(tinted);
+      kelpSheets.set(sheet, tinted);
+    }
+    return tinted;
+  }
+
+  function warmKelpFish() {
+    for (const sheet of Object.values(sheets)) if (sheet) kelpSheet(sheet);
+  }
+
   /* Him, the way 05-fish.scope draws him in the portfolio: the drawing cut
      into strips with a wave run down them, nose steady. `rot` and `flip`
      as there: `flip`'s sign is which drawing, its size how far through a
      turn. And on his head, the level's hat. */
-  function drawFish(x, y, rot, flip, len, hat, lift = 0, effort = 1) {
+  function drawFish(x, y, rot, flip, len, hat, lift = 0, effort = 1, inKelp = false) {
     const side = flip >= 0 ? 'right' : 'left';
-    const sheet = sheets[side];
-    if (!sheet) return;
+    const original = sheets[side];
+    if (!original) return;
+    const sheet = inKelp ? kelpSheets.get(original) ?? original : original;
     const h = len * shape[side];
     const wiggle = 0.55 * h * 0.14 * effort;
     const steady = 0.26;
@@ -2314,13 +2604,15 @@
                     -len / 2 + i * outW, -h / 2 + dy, outW + 0.8, h);
     }
 
+    Portfolio.fishHook.draw(ctx, side, len, h);
+
     if (hat) {
       const hx = num('hat_x', 0.78), hy = num('hat_y', 0.2);
       ctx.translate(side === 'right' ? (hx - 0.5) * len : (0.5 - hx) * len, (hy - 0.5) * h);
       if (side === 'left') ctx.scale(-1, 1);
       ctx.translate(0, -lift);
       ctx.rotate(-0.12);
-      drawHat(hat, len * num('hat_size', 0.34));
+      drawHat(hat, len * num('hat_size', 0.34), inKelp);
     }
     ctx.restore();
   }
@@ -2393,7 +2685,7 @@
   }
 
   /* Hats, each drawn sitting on (0, 0) and facing +x. */
-  function drawHat(kind, s) {
+  function drawHat(kind, s, inKelp = false) {
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(1.5, s * 0.05);
@@ -2427,8 +2719,8 @@
       ctx.fill();
     } else if (kind === 'tricorn') {
       // a pirate's tricorn: black, gold edged, a little skull on the front
-      ctx.fillStyle = '#17141a';
-      ctx.strokeStyle = '#d9a93e';
+      ctx.fillStyle = inKelp ? '#161417' : '#17141a';
+      ctx.strokeStyle = inKelp ? '#c2aa74' : '#d9a93e';
       ctx.beginPath();
       ctx.moveTo(-s * 0.62, -s * 0.12);
       ctx.quadraticCurveTo(-s * 0.3, -s * 0.72, 0, -s * 0.58);
@@ -2437,7 +2729,7 @@
       ctx.quadraticCurveTo(-s * 0.2, -s * 0.12, -s * 0.62, -s * 0.12);
       ctx.closePath();
       ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#f2ead8';
+      ctx.fillStyle = inKelp ? '#efeade' : '#f2ead8';
       ctx.beginPath();
       ctx.arc(s * 0.1, -s * 0.3, s * 0.09, 0, Math.PI * 2);
       ctx.fill();
@@ -2476,14 +2768,14 @@
 
   function hatOf(place) {
     if (!place || place.kind === 'start') return null;
-    const m = mechanicOf(place.i);
+    const m = mechanicOf(place.i, place.lv?.n);
     return place.kind === 'level' && m.hat ? m.hat(place.lv) : levels[place.i]?.hat;
   }
 
   const sweatDrop = new Path2D('M 0 -1.15 Q 1.3 0.25 0.55 0.72 Q 0 1.1 -0.55 0.72 Q -1.3 0.25 0 -1.15 Z');
 
   function visualFishScale(place) {
-    return place?.kind === 'level' ? (mechanicOf(place.i).fishScale?.(place.lv) ?? 1) : 1;
+    return place?.kind === 'level' ? (mechanicOf(place.i, place.lv.n).fishScale?.(place.lv) ?? 1) : 1;
   }
 
   function drawSweat(len) {
@@ -2509,16 +2801,17 @@
     const speed = Math.hypot(fish.vx, fish.vy);
     const flipRate = dt / 0.12;
     fish.flip = fish.facing > 0 ? Math.min(1, fish.flip + flipRate) : Math.max(-1, fish.flip - flipRate);
-    const mechanic = scene === 'level' && mechanicOf(level.i);
+    const mechanic = scene === 'level' && mechanicOf(level.i, level.n);
     const strokeRate = mechanic && mechanic.strokeRate?.(level, speed);
     fish.phase += dt * Math.PI * 2 * (strokeRate || Aquarium.strokeRate(speed));
     const pitch = clamp(Math.atan2(fish.vy, Math.max(Math.abs(fish.vx), 60)) * 0.6, -0.8, 0.8);
     const angle = mechanic && mechanic.angle ? mechanic.angle(level) : 0;
     const rot = angle + pitch * (fish.flip >= 0 ? 1 : -1) + (scene === 'room' ? rollAngle() : 0);
     drawFree.rot = rot;
-    if (Math.random() < dt * 0.6) puff(fish.x + fish.facing * fishLen() * 0.45, fish.y - fishTall() * 0.1, 0.7);
+    const submerged = !mechanic || mechanic.showBubbles?.(level) !== false;
+    if (submerged && Math.random() < dt * 0.6) puff(fish.x + fish.facing * fishLen() * 0.45, fish.y - fishTall() * 0.1, 0.7);
     frosted(scene === 'room' ? roomRect(0, 0) : null, soft => {
-      if (!soft) drawBubbles(dt);
+      if (!soft && submerged) drawBubbles(dt);
       ctx.save();
       const effect = mechanic && mechanic.fishEffect?.(level);
       if (effect) ctx.globalAlpha *= effect.alpha;
@@ -2576,17 +2869,23 @@
       // Carry the full vertical water gradient across the join, even when
       // the room has already revealed its cover.
       if (!move.waterTexture) {
-        const [left, right] = dir > 0 ? crossColors : [...crossColors].reverse();
+        const colors = [move.from, move.to].map((place, i) => {
+          const override = place.kind === 'level'
+            ? mechanicOf(place.i, place.lv.n).transitionWater
+            : undefined;
+          return f => override?.(place.lv, f) ?? css(mix(...crossColors[i], f));
+        });
+        const [left, right] = dir > 0 ? colors : colors.reverse();
         const rows = Math.min(64, h);
         const width = 256;
         move.waterTexture = paintOn(width, rows, () => {
           for (let i = 0; i < rows; i++) {
             const f = (i + 0.5) / rows;
             const g = ctx.createLinearGradient(0, 0, width, 0);
-            g.addColorStop(0, css(mix(...left, f)));
+            g.addColorStop(0, left(f));
             g.addColorStop(0.28, night);
             g.addColorStop(0.72, night);
-            g.addColorStop(1, css(mix(...right, f)));
+            g.addColorStop(1, right(f));
             ctx.fillStyle = g;
             ctx.fillRect(0, i, width, 1);
           }
@@ -2619,7 +2918,7 @@
      where they meet. Their faces run straight there, so they lie together.
      All tunnels are the same rock, and so are all shafts, painted the once
      (at no more than one to one: it goes by fast). */
-  function passageRock(across, a, b, wide, pad = 0) {
+  function passageRock(across, a, b, wide, pad = 0, offset = 0, tilt = 0) {
     const { w, h } = view;
     const lo = Math.max(a, 0), hi = Math.min(b, across ? w : h);
     if (hi <= lo) return;
@@ -2630,8 +2929,23 @@
     if (across) ctx.rect(lo, -pad, hi - lo, h + 2 * pad);
     else ctx.rect(0, lo, w, hi - lo);
     ctx.clip();
-    if (across) ctx.drawImage(rock, a, -pad, L, h + 2 * pad);
-    else ctx.drawImage(rock, 0, a, w, L);
+    const span = hi - lo;
+    if (across) {
+      // The fork's backing canvas is three screens tall. Sample only the
+      // rows that can reach the screen after this branch is sheared.
+      const first = offset + (lo - a) * tilt;
+      const last = offset + (hi - a) * tilt;
+      const top = Math.max(-pad, Math.floor(-Math.max(first, last)));
+      const bottom = Math.min(h + pad, Math.ceil(h - Math.min(first, last)));
+      if (bottom > top) {
+        const sy = rock.height / (h + 2 * pad);
+        ctx.drawImage(rock, (lo - a) / L * rock.width, (top + pad) * sy,
+          span / L * rock.width, (bottom - top) * sy, lo, top, span, bottom - top);
+      }
+    } else {
+      ctx.drawImage(rock, 0, (lo - a) / L * rock.height, rock.width,
+        span / L * rock.height, 0, lo, w, span);
+    }
     ctx.restore();
   }
 
@@ -2732,9 +3046,11 @@
   /* One place, drawn `ox`, `oy` off the screen. */
   function drawPlace(place, ox, oy, dt) {
     const { w, h } = view;
-    // its rock runs OVERLAP past the screen, under the passage's, and the
-    // light in its mouths further still
-    const past = OVERLAP + Math.max(w, h) / 2;
+    const lv = place.kind === 'level' ? place.lv : null;
+    const mechanic = lv && mechanicOf(lv.i, lv.n);
+    const ownFrame = mechanic && (typeof mechanic.drawsOwnFrame === 'function' ? mechanic.drawsOwnFrame(lv) : mechanic.drawsOwnFrame);
+    // Custom arenas can extend past the standard wall lip.
+    const past = ownFrame ? OVERLAP + Math.max(w, h) / 2 : OVERLAP;
     if (Math.abs(ox) >= w + past || Math.abs(oy) >= h + past) return;
     ctx.save();
     ctx.translate(ox, oy);
@@ -2742,22 +3058,23 @@
       water(0, 0.22);
       coral();
     } else if (place.kind === 'level') {
-      const lv = place.lv;
       const fade = showsPage(lv)
         ? 1 - clamp((clock - lv.wonAt - 0.3) / Math.max(0.1, num('reveal_time', 1.4)), 0, 1)
         : 1;
       if (move?.across && showsPage(lv)) {
-        const page = pages[place.i];
-        ctx.fillStyle = css(coverGround(place.i));
-        ctx.fillRect(0, 0, w, h);
-        bakePage(place.i);
-        const cover = page?.querySelector('canvas');
-        const borderSize = border();
-        if (cover) ctx.drawImage(cover, borderSize, borderSize, w - borderSize * 2, h - borderSize * 2);
+        const cover = pages[place.i]?.querySelector('canvas');
+        if (cover) {
+          ctx.fillStyle = css(coverGround(place.i));
+          ctx.fillRect(0, 0, w, h);
+          const borderSize = border();
+          ctx.drawImage(cover, borderSize, borderSize, w - borderSize * 2, h - borderSize * 2);
+        }
       }
-      water(0.05, 0.3, tintOf(place.i), fade);
-      frameOf(lv);
-      mechanicOf(place.i).draw(lv, dt);
+      if (!ownFrame || (lv.won && !mechanic.keepFrame?.(lv))) {
+        water(0.05, 0.3, tintOf(place.i), fade);
+        frameOf(lv);
+      }
+      mechanic.draw(lv, dt, !!move);
     } else if (place.kind === 'room') {
       const d = roomDepth();
       water(d - 0.05, d + 0.08, tintOf(place.i));
@@ -2809,7 +3126,11 @@
     }
   }
 
-  function layout(places) {
+  const deathResults = $('game-death-results');
+  const deathRetry = $('game-death-retry');
+  const deathCells = deathResults.querySelectorAll('td');
+
+  function layout(places, death = false) {
     const { w, h } = view;
     const seen = places.filter(p => Math.abs(p.ox) < w && Math.abs(p.oy) < h);
     const find = kind => seen.find(p => p.place.kind === kind);
@@ -2818,17 +3139,38 @@
     put(startEl, !!start, start && start.ox, start && start.oy);
 
     const lvl = find('level');
-    const hideGoal = lvl && mechanicOf(lvl.place.i).hideGoal;
+    const hideGoal = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n).hideGoal;
     put(goalEl, !!lvl, lvl && lvl.ox, lvl && lvl.oy);
-    const talks = lvl && mechanicOf(lvl.place.i).plates;
+    const talks = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n).plates;
     put(platesEl, !!talks, lvl && lvl.ox, lvl && lvl.oy);
     layer.classList.toggle('has-plates', !!talks);
-    const mechanic = lvl && mechanicOf(lvl.place.i);
-    platesEl.dataset.mechanic = lvl ? levels[lvl.place.i].mechanic : '';
+    const mechanic = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n);
+    platesEl.dataset.mechanic = lvl ? mechanicName(lvl.place.i, lvl.place.lv.n) : '';
     const shooter = !move && !!mechanic && !!mechanic.crosshair?.(lvl.place.lv);
     layer.classList.toggle('game-shooter', shooter);
+    if (deathResults.hidden === death) {
+      deathResults.hidden = !death;
+      if (death && !inSettings && !fading) deathRetry.focus({ preventScroll: true });
+    }
+    if (death) {
+      world3StatValues(lvl.place.lv.world3Stats).forEach((value, i) => {
+        if (deathCells[i].textContent !== String(value)) deathCells[i].textContent = value;
+      });
+      stoneBehind(deathResults, 17);
+    }
     goalEl.classList.toggle('game-shooter-goal', !!mechanic && !!mechanic.goal?.(lvl.place.lv));
     if (talks) talks(lvl.place.lv);
+    if (!move) {
+      const announcement = mechanic?.announcement?.(lvl.place.lv);
+      if (announcement) {
+        const { i, lv } = lvl.place;
+        const top = roomName(i, announcement.n ?? lv.n);
+        const bottom = levels[i].title;
+        if (hud.tunnelTop.textContent !== top) hud.tunnelTop.textContent = top;
+        if (hud.tunnelBottom.textContent !== bottom) hud.tunnelBottom.textContent = bottom;
+      }
+      put(tunnelEl, !!announcement, announcement?.x, announcement?.y);
+    }
     if (lvl) {
       const i = lvl.place.i;
       const lv = levels[i] || {};
@@ -2837,7 +3179,7 @@
       const key = [i, room.n, mechanic.hintStage?.(room)].join(':');
       if (!move && key !== activeHint) {
         activeHint = key;
-        toggleHint(!seenHints.has(key));
+        toggleHint(!mechanic.collapseHint?.(room) && !seenHints.has(key));
         seenHints.add(key);
       }
       const html = mechanic.goal?.(room) ?? (room.titled ? (i === levels.length - 1 ? data.done_last_html : data.done_html) : room.won ? data.sub_done_html : subsOf(i)[room.n].hint_html);
@@ -2847,7 +3189,7 @@
         hud.goalText.innerHTML = html;
         shownGoalHtml = html;
       }
-      hintBubble.hidden = !html || !!hideGoal?.(room);
+      hintBubble.hidden = death || !html || !!hideGoal?.(room);
       goalEl.classList.toggle('is-won', lvl.place.lv.won);
     }
     if (!lvl && !move) activeHint = null;
@@ -2868,7 +3210,7 @@
     show(room, !!rm);
     show(roomBar, !!rm && roomSize.most > 0);
     if (resetBtn) {
-      const off = scene !== 'level' || (level && mechanicOf(level.i).notBuilt);
+      const off = scene !== 'level' || (level && mechanicOf(level.i, level.n).notBuilt);
       if (resetBtn.hidden !== off) resetBtn.hidden = off;
     }
   }
@@ -2877,6 +3219,16 @@
   // the middle, where the tunnel fills the screen, isn't over in a blink
   const easeInOut = u => (1 - Math.cos(Math.PI * clamp(u, 0, 1))) / 2;
   const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+
+  function tunnelTitleX(u, dir, leaving, from = 0.2) {
+    if (leaving === undefined) {
+      const length = view.w * Math.max(1.2, num('tunnel_length', 2.2));
+      leaving = Math.max(0, (view.w + length) * easeInOut(u) - length);
+    }
+    const settled = from + 0.22;
+    const remaining = 1 - clamp((u - from) / (settled - from), 0, 1);
+    return u < settled ? dir * view.w * remaining ** 3 : -dir * leaving;
+  }
 
   // Reuse the regular tunnel's water and rock for both branches. Clip them
   // at their shared wall while the unused branch bends away from Fish.
@@ -2909,7 +3261,7 @@
       ctx.closePath();
       ctx.clip();
       ctx.transform(1, tilt, 0, 1, 0, offset - tilt * a);
-      paint();
+      paint(offset, tilt);
       ctx.restore();
     };
     paintSide(main, -side, 0);
@@ -2921,7 +3273,7 @@
     const u = clamp((clock - m.at) / m.dur, 0, 1);
     const e = easeInOut(u);
     const { w, h } = view;
-    const len = fishLen();
+    const len = m.fishSizes ? lerp(...m.fishSizes, smooth(u)) : fishLen();
 
     // how far the line has slid: the passage and one screen, all told
     const total = m.size + m.length;
@@ -2942,7 +3294,7 @@
     passage(m, a, b, wide);
     drawPlace(m.from, ...along(fromAt), dt);
     drawPlace(m.to, ...along(toAt), dt);
-    forkPassage(m, u, a, () => passageRock(m.across, a, b, wide, m.fork ? h : 0));
+    forkPassage(m, u, a, (offset, tilt) => passageRock(m.across, a, b, wide, m.fork ? h : 0, offset, tilt));
     layout([{ place: m.from, ox: along(fromAt)[0], oy: along(fromAt)[1] },
             { place: m.to, ox: along(toAt)[0], oy: along(toAt)[1] }]);
 
@@ -2950,10 +3302,8 @@
     // the tunnel is coming in they slide in from its side and settle in
     // the middle, wait there, and leave the other way with its far end
     if (m.across) {
-      const from = m.fork ? forkStart(m) : 0.2, to = from + 0.22;
-      const settle = 1 - Math.pow(1 - clamp((u - from) / (to - from), 0, 1), 3);
-      const leave = m.dir > 0 ? Math.min(0, b - w) : Math.max(0, a);
-      const tx = u < to ? m.dir * w * (1 - settle) : leave;
+      const leave = m.dir > 0 ? Math.max(0, w - b) : Math.max(0, a);
+      const tx = tunnelTitleX(u, m.dir, leave, m.fork ? forkStart(m) : undefined);
       put(tunnelEl, true, tx, 0);
     } else put(tunnelEl, false);
 
@@ -3006,8 +3356,10 @@
       ? lerp(m.rot0, m.rot, smooth(u / 0.2))
       : lerp(m.rot, 0, smooth((u - 0.8) / 0.2));
     if (Math.random() < dt * Math.min(40, pace / 20)) {
-      const back = m.across ? [-m.dir * len * 0.5, rand(-6, 6)] : [rand(-6, 6), (m.dir > 0 ? -1 : 1) * len * 0.5];
-      puff(fish.x + back[0], fish.y + back[1], 0.8);
+      const tail = -Math.sign(fish.flip) * len * 0.5;
+      const side = rand(-6, 6);
+      puff(fish.x + Math.cos(rot) * tail - Math.sin(rot) * side,
+        fish.y + Math.sin(rot) * tail + Math.cos(rot) * side, 0.8, rot);
     }
     const worn = m.across ? tunnelHats(m, u, slid, a, b, len) : { hat: hatOf(m.from), lift: 0 };
     const roomAt = m.from.kind === 'room' ? fromAt : m.to.kind === 'room' ? toAt : null;
@@ -3023,21 +3375,49 @@
 /* src/assets/game/1-engine.scope/23-frame.js */
   // ---------------------------------------------------------------- frame --
 
+  function revealDeath(room, now) {
+    if (room.deathRevealAt === null) return true;
+    const fade = Math.max(0, num('reset_fade', 0.4));
+    const seconds = Portfolio.reduceMotion.matches ? 0 : fade;
+    if (room.deathRevealAt === undefined) {
+      room.deathRevealAt = now + seconds * 1000;
+      fading = true;
+      setFade(true, seconds);
+    }
+    if (now < room.deathRevealAt) return false;
+    room.deathRevealAt = null;
+    fading = false;
+    setFade(false, seconds);
+    return true;
+  }
+
   function frame(now) {
     if (!running) return;
     updateReviewControls();
-    if (paused) {
+    if (showHookAchievement) {
+      showHookAchievement = false;
+      keys.clear();
+      pointer.down = null;
+      hookAchievement.showModal();
+    }
+    if (paused || hookAchievement.open) {
       last = 0;
       raf = requestAnimationFrame(frame);
       return;
     }
-    const dt = last ? Math.min((now - last) / 1000, 0.05) : 0.016;
+    const frameMs = last ? now - last : 0;
+    const dt = last ? Math.min(frameMs / 1000, 0.05) : 0.016;
     last = now;
     clock += dt;
 
-    let wantLen = level && mechanicOf(level.i).freeFishLength?.(level);
+    let wantLen = level && mechanicOf(level.i, level.n).freeFishLength?.(level);
     const held = holder();
     if (held) {
+      const stats = level.world3Stats;
+      if (stats) {
+        const phase = (level.flight ?? level.cave ?? level.octopus).phase;
+        if (phase !== 'failed') stats.timePlayed += dt;
+      }
       const to = held.steer(level, dt, held.continuous ? keyDir() : undefined);
       wantLen = to.len;
       holdFish(to, dt);
@@ -3049,20 +3429,28 @@
     const wantSize = wantLen ? Math.min(1, wantLen / fullLen()) : 1;
     fish.size += (wantSize - fish.size) * (1 - Math.exp(-6 * dt));
 
+    const mechanic = level && mechanicOf(level.i, level.n);
+    adjustCanvasResolution(!move && !fading && mechanic?.adaptiveResolution?.(level), frameMs);
     const { w, h } = view;
     ctx.clearRect(0, 0, w, h);
 
     if (move) {
       drawMove(dt);
     } else {
-      drawPlace(here, 0, 0, dt);
-      layout([{ place: here, ox: 0, oy: 0 }]);
-      put(tunnelEl, false);
-      drawFree(dt);
-      const mechanic = level && mechanicOf(level.i);
-      if (mechanic) {
-        mechanic.foreground?.(level);
-        if (mechanic.crosshair?.(level)) mechanic.drawCursor();
+      const death = scene === 'level' && mechanic?.showDeath?.(level) && revealDeath(level, now);
+      if (death) {
+        water(0.05, 0.3, tintOf(level.i));
+        layout([{ place: here, ox: 0, oy: 0 }], true);
+        const y = Math.max(40, (h - deathResults.offsetHeight) / 2 - 37);
+        drawFish(w / 2, y, 0, 1, Math.min(100, w * 0.15), 'halo');
+      } else {
+        drawPlace(here, 0, 0, dt);
+        layout([{ place: here, ox: 0, oy: 0 }]);
+        drawFree(dt);
+        if (mechanic) {
+          mechanic.foreground?.(level);
+          if (mechanic.crosshair?.(level)) mechanic.drawCursor();
+        }
       }
     }
 
@@ -3076,7 +3464,7 @@
      hurries over to the mouth of the shaft as the room begins to go. */
   if (roomUp) roomUp.addEventListener('click', () => {
     if (scene !== 'room' || move) return;
-    begin('rise', { kind: 'level', i: current, lv: makeLevel(current) }, '', '', false, true);
+    begin('rise', { kind: 'level', i: current, lv: makeLevel(current, here.returnSub) }, '', '', false, true);
   });
 
   /* What can come up next from `place`, ready before it does, so that nothing
@@ -3084,6 +3472,125 @@
      first room beyond it and, in a level, the rest of that level. Never the
      whole game at once, which is seconds of work while he's trying to swim. */
   const near = new Set();
+  const difficultyRow = $('game-difficulty-setting');
+  const difficultyBar = $('game-difficulty');
+  const difficultyButtons = difficultyBar.querySelectorAll('button');
+  const canChangeDifficulty = () => running && !move && !fading &&
+    (scene === 'start' || (scene === 'level' && level.won && level.titled && !level.review));
+
+  function updateDifficultySetting() {
+    const locked = !canChangeDifficulty();
+    for (const button of difficultyButtons) {
+      button.disabled = locked;
+      button.setAttribute('aria-pressed', String(button.dataset.difficulty === difficultyKey));
+    }
+  }
+
+  difficultyBar.addEventListener('click', event => {
+    const key = event.target.closest('button')?.dataset.difficulty;
+    if (canChangeDifficulty() && Object.hasOwn(difficulty.presets, key)) {
+      if (difficultyKey !== key) near.clear();
+      difficultyKey = key;
+      paintNear(here);
+      try { localStorage.setItem(difficultyStorage, key); } catch {}
+    }
+    updateDifficultySetting();
+  });
+
+  const damageInput = $('game-debug-damage');
+  const damageSetting = $('game-debug-damage-setting');
+  const damageValue = $('game-debug-damage-value');
+  let debugDamage = 1;
+  damageInput?.addEventListener('input', () => {
+    debugDamage = Number(damageInput.value);
+    damageValue.value = debugDamage + '×';
+  });
+
+  const levelSetting = $('game-debug-level-setting');
+  const levelSelect = $('game-debug-level');
+  if (levelSelect) {
+    levelSelect.add(new Option('Game start', 'start'));
+    levels.forEach((world, i) => {
+      const group = document.createElement('optgroup');
+      group.label = world.title;
+      subsOf(i).forEach((sub, n) => {
+        const number = n + (isReview(i, 0) ? 0 : 1);
+        const name = 'Level ' + world.number + '.' + number;
+        group.append(new Option(name, i + ':' + n));
+      });
+      group.append(new Option('Project details room', i + ':details'));
+      levelSelect.append(group);
+    });
+    $('game-debug-load').addEventListener('click', () => {
+      if (!running || !inSettings || fading) return;
+      const [world, sub] = levelSelect.value.split(':');
+      const i = Number(world), n = Number(sub);
+      sound()?.visionAmbience?.(false);
+      sound()?.orbReveal?.(false);
+      move = null;
+      emptyRoom();
+      bubbles.length = 0;
+      let to = { kind: 'start' };
+      if (world !== 'start') {
+        if (sub === 'details') {
+          fillRoom(i);
+          to = { kind: 'room', i, returnSub: sub === 'details' ? 0 : n - 1 };
+        } else {
+          if (isReview(i, n)) reviewScenario = 0;
+          to = { kind: 'level', i, lv: makeLevel(i, n, isReview(i, n), true) };
+        }
+      }
+      arrive(to);
+      Object.assign(fish, entry(to, 'left'), { vx: 0, vy: 0, facing: 1, flip: 1, dash: null, cool: 0 });
+      brain.goTo = brain.target = brain.hovered = brain.roll = null;
+      $('settings-toggle').click();
+    });
+  }
+
+  function roomPaintJobs(i, n) {
+    if (!levels[i]) return [];
+    const sub = subsOf(i)[n];
+    return sub ? mechanicOf(i, n).ahead?.(i, n, sub) ?? [] : [];
+  }
+
+  function warmCover(i) {
+    const key = `cover:${i}`;
+    if (near.has(key)) return;
+    near.add(key);
+    const img = pages[i]?.querySelector('img');
+    const ready = img?.decode ? img.decode() : Promise.resolve();
+    ready.catch(() => {}).then(() => { if (running) paintAhead(() => bakePage(i)); });
+  }
+
+  function warmNextRoom(place) {
+    if (place.kind !== 'level') return;
+    const { i, n } = place.lv;
+    warmCover(i);
+    const key = `next:${i}:${n}`;
+    if (near.has(key)) return;
+    near.add(key);
+    paintNext(...roomPaintJobs(i, n + 1));
+  }
+
+  function warmTransition(transition) {
+    const { from, to, across, length, fork } = transition;
+    const jobs = [() => bakePassage(across, length, fork?.width ?? (across ? gapH() : holeW()), fork ? view.h : 0)];
+    for (const place of [to, from]) {
+      if (place.kind === 'room') {
+        const hasBar = roomSize.most > 0;
+        jobs.push(() => bakeRoom(place.i, hasBar), () => bakeRoomShade(place.i));
+      } else if (place.kind === 'level') {
+        const lv = place.lv;
+        const mechanic = mechanicOf(lv.i, lv.n);
+        const own = typeof mechanic.drawsOwnFrame === 'function' ? mechanic.drawsOwnFrame(lv) : mechanic.drawsOwnFrame;
+        if (!own || (lv.won && !mechanic.keepFrame?.(lv))) jobs.push(() => bakeLevel(lv));
+        if (lv.stream && !lv.won && lv.stream.stage === lv.stream.durations.length) {
+          jobs.push(() => bakeLevel({ i: lv.i, n: lv.n, titled: true, gone: { right: false, bottom: false } }));
+        }
+      }
+    }
+    paintForTransition(jobs);
+  }
 
   function paintNear(place) {
     if (place.kind === 'room') return;
@@ -3092,38 +3599,29 @@
     near.add(key);
     const tunnel = Math.round(view.w * Math.max(1.2, num('tunnel_length', 2.2)));
     const shaft = Math.round(view.h * Math.max(1.2, num('shaft_length', 1.6)));
-    const roomsOf = (i, from, to) => subsOf(i).slice(from, to).flatMap((sub, k) => {
-      const m = mechanicOf(i);
-      return m.ahead ? m.ahead(i, from + k, sub) : [];
-    });
     const entered = (i) => {
-      const state = (right, bottom) => () => bakeLevel({ i, gone: { right, bottom } });
+      const n = lastSub(i);
+      const state = (right, bottom) => () => bakeLevel({ i, n, titled: true, gone: { right, bottom } });
       return [
         state(false, false), state(true, false), state(true, true),
-        () => bakeRoom(i, true), () => bakeRoomShade(i),
-        () => bakePassage(false, shaft, holeW()),
-        () => {
-          const img = pages[i] && pages[i].querySelector('img');
-          // a big picture is unpacked away from the page, not in the way of it
-          const ready = img && img.decode ? img.decode() : Promise.resolve();
-          ready.catch(() => {}).then(() => { if (running) bakePage(i); });
-        },
-        ...roomsOf(i, 1)
+        () => bakePassage(false, shaft, holeW())
       ];
     };
     const next = key + 1;
     paintAhead(
       () => bakePassage(true, tunnel, gapH()),
       ...(key >= 0 ? entered(key) : []),
-      ...(levels[next] ? roomsOf(next, 0, 1) : [])
+      ...roomPaintJobs(next, 0)
     );
   }
 
   /* The room starts over: its crate back, its walls whole, him at the way
      in. Other levels keep what's been done in them. */
   function resetLevel() {
+    sound()?.visionAmbience?.(false);
+    sound()?.orbReveal?.(false);
     activeHint = null;
-    const n = level.n;
+    const n = level.review ? 0 : level.n;
     if (!level.review) {
       beaten[current] = false;
       if (cleared[current]) cleared[current][n] = false;
@@ -3150,7 +3648,7 @@
     fadeEl.classList.toggle('is-on', on);
   }
 
-  function fadeReset() {
+  function fadeReset(scenario = reviewScenario) {
     if (scene !== 'level' || move || fading) return;
     const time = Math.max(0, num('reset_fade', 0.4));
     fading = true;
@@ -3158,13 +3656,15 @@
     if (sound()) sound().bubble(1);
     fadeTimer = setTimeout(() => {
       if (!running) return;
+      reviewScenario = scenario;
       resetLevel();
       fading = false;
       setFade(false, time);
     }, time * 1000);
   }
 
-  if (resetBtn) resetBtn.addEventListener('click', fadeReset);
+  resetBtn?.addEventListener('click', () => fadeReset());
+  deathRetry.addEventListener('click', () => fadeReset());
 
   /* Dragging the stone, pressing the groove (the stone jumps there and can
      be dragged on) and the wheel over it. Pointer moves stop here, so he
@@ -3201,6 +3701,8 @@
     if (!running) return;
     resize();
     paintNear(here);
+    warmNextRoom(here);
+    if (move) warmTransition(move);
     stones.forEach((seed, el) => stoneBehind(el, seed));
   });
 
@@ -3209,11 +3711,19 @@
     enter() {
       if (running) return;
       running = true;
+      difficultyRow.hidden = false;
+      if (damageSetting) {
+        damageSetting.hidden = false;
+        damageInput.value = debugDamage = 1;
+        if (levelSetting) levelSetting.hidden = false;
+        damageValue.value = '1×';
+      }
       resize();
       reviewInvulnerable = false;
       seenHints.clear();
       activeHint = null;
       beaten.length = 0;
+      hardCleared.length = 0;
       cleared.length = 0;
       bubbles.length = 0;
       for (const key of Object.keys(kept)) delete kept[key];
@@ -3239,8 +3749,11 @@
     /* Pause the current scene while the settings panel is open. */
     settings(open) {
       inSettings = open;
+      layer.classList.toggle('game-settings-open', open);
+      if (open) updateDifficultySetting();
       paused = open && running;
-      if (open) { keys.clear(); pointer.down = null; }
+      sound()?.pauseOrb?.(paused);
+      if (open) { keys.clear(); pointer.down = null; sound()?.visionAmbience?.(false); }
       if (open) stoneBehind($('settings'), 23);
     },
 
@@ -3252,11 +3765,22 @@
 
     /* The view is going: stop, and give back anything borrowed. */
     leave() {
+      difficultyRow.hidden = true;
+      if (damageSetting) damageSetting.hidden = true;
+      if (levelSetting) levelSetting.hidden = true;
+      sound()?.visionAmbience?.(false);
+      sound()?.orbReveal?.(false);
       running = false;
+      showHookAchievement = false;
+      hookAchievement.close();
       cancelAnimationFrame(raf);
+      clearPaint();
+      for (const mechanic of Object.values(mechanics)) mechanic.release?.();
       clearTimeout(fadeTimer);
       fading = false;
       inSettings = paused = false;
+      layer.classList.remove('game-settings-open');
+      sound()?.pauseOrb?.(false);
       setFade(false, 0);
       updateReviewControls();
       emptyRoom();
@@ -3289,7 +3813,7 @@
       shownReviewWorld = world;
     }
     const practice = world.querySelector('[data-review-practice]');
-    if (practice) practice.hidden = !mechanicOf(current).canReviewPractice(level);
+    if (practice) practice.hidden = !mechanicOf(current, level.n).canReviewPractice(level);
   }
 
   if (reviewControls) {
@@ -3300,28 +3824,1559 @@
     reviewControls.addEventListener('change', event => {
       if (!canReview() || !event.target.matches('[data-review-invulnerable]')) return;
       reviewInvulnerable = event.target.checked;
-      mechanicOf(current).setReviewInvulnerable(level, reviewInvulnerable);
+      mechanicOf(current, level.n).setReviewInvulnerable(level, reviewInvulnerable);
     });
     reviewControls.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button || !canReview()) return;
-      const mechanic = mechanicOf(current);
+      const mechanic = mechanicOf(current, level.n);
       if (button.id === 'game-review-next') {
-        goOn();
+        enterLevel(current, 1);
       } else if (button.hasAttribute('data-review-play')) {
-        reviewScenario = Number(reviewWorlds[current].querySelector('[data-review-scenario]').value);
-        fadeReset();
+        fadeReset(Number(reviewWorlds[current].querySelector('[data-review-scenario]').value));
       } else if (button.hasAttribute('data-review-practice')) {
         mechanic.startReviewPractice(level);
       } else if (button.dataset.reviewSound) {
         const effect = $(button.dataset.reviewSound).value;
-        const cue = mechanic.reviewSounds?.[effect];
+        const cue = mechanic.reviewSounds?.[effect] ?? mechanicOf(current, 0).reviewSounds?.[effect];
         if (cue) cue(level);
         else sound()?.[effect]?.();
       }
     });
   }
 
+})();
+
+/* src/assets/game/2-mechanics/airship.js */
+/* The first World 3 room. World coordinates use one 1000 × 600 unit screen. */
+(() => {
+  'use strict';
+
+  Portfolio.game.mechanic('airship', game => {
+    const { clamp, lerp, rand } = game;
+    const width = 1000, height = 600;
+    const worldWidth = width * 3, surface = height * 3;
+    const gravity = height;
+    const diveArcTime = 1.7;
+    const diveLaunchSpeed = 200;
+    const splashDuration = 1.85;
+    const balloonHeight = 1.2;
+    const balloonOffset = 104 + 50 * (balloonHeight - 1);
+    const colors = { fish: '#ff6b2c', puffer: '#e1a15e', jelly: '#c98ce4', shark: '#668ba2' };
+
+    function shiftWind(run) {
+      run.wind = rand(22, 67) * (Math.random() < 0.5 ? -1 : 1);
+      run.windAt = run.time + rand(10, 15);
+    }
+
+    function setup(room) {
+      const t = room.balance.airship;
+      const escort = { scale: 0.82, damage: t.escort_damage, interval: [t.escort_interval_min, t.escort_interval_max],
+        speed: width * 0.78 * t.enemy_shot_speed, range: width * 0.65, handling: 0.52 * t.enemy_handling };
+      const fleet = [
+        { pilot: 'fish', hp: t.player_health, scale: 1, damage: t.player_damage, interval: t.player_interval,
+          speed: t.player_shot_speed, handling: t.player_handling },
+        { ...escort, pilot: 'puffer', hp: t.puffer_health },
+        { ...escort, pilot: 'jelly', hp: t.jelly_health },
+        { pilot: 'shark', hp: t.shark_health, scale: 1.26, damage: t.shark_damage, interval: t.shark_interval,
+          speed: width * 1.2 * t.enemy_shot_speed, range: width * 1.12, handling: 0.52 * t.enemy_handling }
+      ];
+      const ships = fleet.map((spec, i) => ({
+        ...spec, maxHp: spec.hp, x: [840, 1240, 1410, 1710][i],
+        y: surface - [68, 440, 570, 490][i], vx: 0, vy: 0,
+        aim: i ? Math.PI : 0, nextShot: 0, fired: -10, lift: 0, fans: [{ phase: 0, speed: 0 }, { phase: 0, speed: 0 }], cracks: [], tears: []
+      }));
+      room.flight = {
+        stats: game.world3Stats(room),
+        ships, shots: [], blasts: [], time: 0, phaseTime: 0, phase: room.review ? 'fight' : 'intro',
+        wind: 0, windAt: 0, camera: { x: 0, y: surface + 35 }
+      };
+      if (room.review) {
+        ships[0].y = surface - 410;
+        room.flight.camera.x = ships[0].x - width / 2;
+        room.flight.camera.y = ships[0].y - height / 2;
+      }
+      if (room.review && room.reviewScenario === 1) {
+        ships[3].x = ships[0].x + 255;
+        ships[3].y = ships[0].y - 42;
+        room.flight.previewStrike = true;
+      }
+      shiftWind(room.flight);
+      room.flight.sockWind = room.flight.wind;
+      game.paintNext(() => seaWall(0), () => seaWall(1), () => seaWall(2));
+    }
+
+    function point(run, x, y) {
+      return { x: (x - run.camera.x) / width * game.view.w, y: (y - run.camera.y) / height * game.view.h };
+    }
+
+    function aimAt(run, x, y) {
+      return { x: run.camera.x + x / game.view.w * width, y: run.camera.y + y / game.view.h * height };
+    }
+
+    function visible(run, ship) {
+      return ship.x >= run.camera.x && ship.x <= run.camera.x + width &&
+        ship.y >= run.camera.y && ship.y <= run.camera.y + height;
+    }
+
+    function shipInView(run, ship) {
+      const s = ship.scale;
+      const halfWidth = 56 * s;
+      const y = ship.y - run.camera.y;
+      const x = ship.x - run.camera.x;
+      return x + halfWidth > 0 && x - halfWidth < width &&
+        y + Math.max(62, 46 + Math.sin(ship.aim) * 38) * s > 0 &&
+        y - (balloonOffset + 48 * balloonHeight) * s < height;
+    }
+
+    function cannon(ship) {
+      return { x: ship.x + Math.cos(ship.aim) * 37 * ship.scale,
+        y: ship.y + (38 + Math.sin(ship.aim) * 37) * ship.scale };
+    }
+
+    const cannonSound = ship => game.sound()?.cannon?.(ship.damage);
+
+    function shoot(run, ship) {
+      if (run.phase !== 'fight' || ship.hp <= 0 || run.time < ship.nextShot) return;
+      const muzzle = cannon(ship);
+      run.shots.push({ ...muzzle, owner: ship, vx: Math.cos(ship.aim) * ship.speed,
+        vy: Math.sin(ship.aim) * ship.speed, trail: [{ ...muzzle }], age: 0 });
+      addBlast(run, muzzle.x, muzzle.y, 28 * ship.scale, ship.aim);
+      ship.fired = run.time;
+      ship.nextShot = run.time + (Array.isArray(ship.interval) ? rand(...ship.interval) : ship.interval);
+      if (ship.pilot === 'fish' || visible(run, ship)) cannonSound(ship);
+    }
+
+    function tap(room, x, y) {
+      const run = room.flight;
+      if (run?.phase !== 'fight') return;
+      const ship = run.ships[0];
+      const goal = aimAt(run, x, y);
+      ship.aim = Math.atan2(goal.y - ship.y - 38, goal.x - ship.x);
+      shoot(run, ship);
+    }
+
+    // Entry time of a projectile segment into an axis-aligned hit region.
+    function hitTime(x, y, dx, dy, cx, cy, rx, ry) {
+      let first = 0, last = 1;
+      for (const [p, d, low, high] of [[x, dx, cx - rx, cx + rx], [y, dy, cy - ry, cy + ry]]) {
+        if (d === 0) {
+          if (p < low || p > high) return Infinity;
+          continue;
+        }
+        const a = (low - p) / d, b = (high - p) / d;
+        first = Math.max(first, Math.min(a, b));
+        last = Math.min(last, Math.max(a, b));
+        if (first > last) return Infinity;
+      }
+      return first;
+    }
+
+    function addBlast(run, x, y, size, angle) {
+      const particles = Array.from({ length: 9 }, () => ({
+        angle: angle === undefined ? rand(0, Math.PI * 2) : angle + rand(-0.43, 0.43),
+        distance: rand(0.55, 1.3), radius: rand(0.13, 0.32)
+      }));
+      run.blasts.push({ x, y, size, particles, at: run.time, duration: angle === undefined ? 0.56 : 0.36 });
+    }
+
+    function bowlCrack(x, y) {
+      const angle = Math.atan2((y - 6) / 25, x / 27) + rand(-0.28, 0.28);
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      const start = [dx * 32, 6 + dy * 31];
+      const edge = [dx * 23, 6 + dy * 18];
+      const kink = rand(-4, 4);
+      const elbow = [edge[0] - dy * kink, edge[1] + dx * kink];
+      const bend = [elbow[0] - dx * 5 + dy * 3, elbow[1] - dy * 5 - dx * 3];
+      return [[start, elbow, bend, [bend[0] - dx * 4, bend[1] - dy * 4]],
+        [elbow, [elbow[0] - dx * 3 - dy * 5, elbow[1] - dy * 3 + dx * 5]]];
+    }
+
+    function damage(ship, part, amount, run, impact) {
+      if (ship.pilot === 'fish' && amount > 0) game.sound()?.thump?.(0.9);
+      if (impact) {
+        const x = (impact.x - ship.x) / ship.scale;
+        const y = (impact.y - ship.y) / ship.scale;
+        if (part === 'bowl') ship.cracks.push(...bowlCrack(x, y));
+        else ship.tears.push({ x: x * 0.88, y: (y + balloonOffset) * 0.83 / balloonHeight, size: rand(4, 8) + amount * 0.35,
+          angle: rand(0, Math.PI), curl: rand(-0.35, 0.35) });
+        addBlast(run, impact.x, impact.y, 12 + amount * 3.8);
+        if (part === 'bowl') game.sound()?.tap(0.8);
+        else game.sound()?.shipHit?.();
+      }
+      const lost = Math.min(ship.hp, amount);
+      ship.hp -= lost;
+      if (ship.pilot === 'fish') {
+        run.stats.damageTaken += lost;
+      } else if (impact && !run.previewStrike) {
+        run.stats.damageDealt += lost;
+        if (lost > 0 && !ship.hp) {
+          run.stats.enemiesKilled++;
+          ship.killedByFish = true;
+        }
+      }
+      ship.hitAt = run.time;
+      if (ship.hp > 0) return;
+      ship.wreck = part;
+      if (ship.pilot !== 'fish') {
+        const facing = Math.sign(run.ships[0].x - ship.x) || 1;
+        ship.fall = startFall(ship, facing);
+      }
+      if (part === 'bowl') {
+        ship.detached = { x: ship.x, y: ship.y - balloonOffset * ship.scale };
+        ship.vy = Math.max(ship.vy, 75);
+        game.sound()?.shatter(0.55);
+      } else {
+        if (impact) ship.fire = { x: (impact.x - ship.x) * 0.76 / ship.scale,
+          y: (impact.y - ship.y) * 0.76 / ship.scale - balloonOffset * 0.24, at: run.time };
+        ship.vy = Math.max(ship.vy, 35);
+        game.sound()?.crumble(0.45);
+      }
+    }
+
+    function projectiles(run, dt, canHit = true) {
+      for (const shot of run.shots) {
+        const dx = shot.vx * dt, dy = (shot.vy + gravity * dt / 2) * dt;
+        let first = Infinity, target, part;
+        for (const ship of canHit ? run.ships : []) {
+          if (ship.hp <= 0 || (ship.pilot === 'fish') === (shot.owner.pilot === 'fish')) continue;
+          const s = ship.scale;
+          const balloon = hitTime(shot.x, shot.y, dx, dy, ship.x, ship.y - balloonOffset * s, 49 * s, 45 * s * balloonHeight);
+          const bowl = hitTime(shot.x, shot.y, dx, dy, ship.x, ship.y + 5 * s, 27 * s, 26 * s);
+          if (Math.min(balloon, bowl) >= first) continue;
+          first = Math.min(balloon, bowl);
+          target = ship;
+          part = balloon < bowl ? 'balloon' : 'bowl';
+        }
+        if (target) {
+          const amount = shot.owner.pilot === 'fish' ? game.playerDamage(shot.owner.damage) : shot.owner.damage;
+          if (amount > 0) damage(target, part, amount, run, { x: shot.x + dx * first, y: shot.y + dy * first });
+        }
+        const previous = shot.trail.at(-1);
+        if (Math.hypot(shot.x - previous.x, shot.y - previous.y) >= 9) {
+          shot.trail.push({ x: shot.x, y: shot.y });
+          if (shot.trail.length > 8) shot.trail.shift();
+        }
+        shot.spent = !!target;
+        shot.x += dx;
+        shot.y += dy;
+        shot.vy += gravity * dt;
+        shot.age += dt;
+      }
+      run.shots = run.shots.filter(s => !s.spent && s.age < 4 && s.y < surface && s.x > -60 && s.x < worldWidth + 60);
+    }
+
+    function moveShip(run, ship, dt, direction, thrust) {
+      const s = ship.scale;
+      const lift = clamp((ship.y - 120) / (height - 120), 0, 1);
+      const maneuver = ship.handling;
+      for (const [index, fan] of ship.fans.entries()) {
+        const side = index * 2 - 1;
+        const target = Math.max(0, -side * direction) * 28;
+        fan.speed = lerp(fan.speed, target, 1 - Math.exp(-5 * dt));
+        fan.phase += side * fan.speed * dt;
+      }
+      ship.lift = thrust * lift;
+      ship.vx += (direction * 460 * maneuver / s + run.wind / s - ship.vx * 1.2) * dt;
+      ship.vy += (145 - ship.lift * 425 / s - ship.vy * 1.4) * dt * maneuver;
+      const x = ship.x + ship.vx * dt;
+      ship.x = clamp(x, 58 * s, worldWidth - 58 * s);
+      if (x !== ship.x) ship.vx = 0;
+      ship.y = Math.max(120 * s, ship.y + ship.vy * dt);
+      if (ship.y === 120 * s) ship.vy = Math.max(0, ship.vy);
+      if (ship.y + 35 * s >= surface) damage(ship, 'balloon', ship.hp, run);
+    }
+
+    function enemy(run, ship, i, dt) {
+      const [fish, , , boss] = run.ships;
+      const fleeing = boss.hp <= 0;
+      const dx = fish.x - ship.x, dy = fish.y - ship.y;
+      const screen = dx >= 0 ? 1 : -1;
+      const targetX = fleeing ? (ship.x <= fish.x ? 0 : worldWidth) :
+        i === 3 ? fish.x - screen * 470 : lerp(fish.x, boss.x, i === 1 ? 0.44 : 0.66);
+      const targetY = fleeing ? 155 : i === 3 ? fish.y - 75 : lerp(fish.y, boss.y, 0.48) + (i === 1 ? -90 : 105);
+      moveShip(run, ship, dt, clamp((targetX - ship.x) / 125, -1, 1), clamp((ship.y - targetY + 45) / 105, 0, 1));
+      if (fleeing && (ship.x <= 59 * ship.scale || ship.x >= worldWidth - 59 * ship.scale)) ship.fled = true;
+      const travel = Math.min(1.2, Math.hypot(dx, dy) / ship.speed);
+      const aimSway = Math.sin(run.time * 3 + i) * (i === 3 ? 0.24 : 0.16);
+      ship.aim = Math.atan2(dy - 38 * ship.scale - gravity * travel * travel / 2, dx) + aimSway;
+      if (!fleeing && run.phaseTime > 1.2 && visible(run, ship) &&
+          Math.hypot(dx, dy) < ship.range) shoot(run, ship);
+    }
+
+    function moveSurvivors(run, dt) {
+      run.ships.slice(1).forEach((ship, index) => {
+        if (ship.hp > 0 && !ship.fled) enemy(run, ship, index + 1, dt);
+      });
+    }
+
+    function wreckTop(ship) {
+      return ship.y - (ship.wreck === 'bowl' ? 28 : balloonOffset + 48 * balloonHeight) * ship.scale;
+    }
+
+    function wreckage(run, dt) {
+      const lost = run.phase === 'sinking' || run.phase === 'failed';
+      for (const ship of lost ? run.ships.slice(0, 1) : run.ships) {
+        if (!ship.wreck) continue;
+        if (ship.fall) advanceFall(ship.fall, dt);
+        if (ship.detached) {
+          ship.detached.x += run.wind * dt * 0.3;
+          ship.detached.y -= dt * 108;
+        }
+        let end = surface + (ship.wreck === 'balloon' ? 145 : 35);
+        if (run.phase === 'victory' && ship === run.ships[3]) {
+          end = Math.max(end, run.camera.y + height + ship.y - wreckTop(ship) + 2);
+        }
+        if (ship.y >= end) continue;
+        ship.vy = Math.min(ship.wreck === 'balloon' ? 170 : 450, ship.vy + dt * 240);
+        ship.y = Math.min(end, ship.y + ship.vy * dt);
+        ship.x += ship.vx * dt * 0.22;
+        if (!ship.splashed && ship.y >= surface) {
+          ship.splashed = true;
+          if (visible(run, ship)) game.sound()?.splash(0.65);
+        }
+      }
+    }
+
+    function startFall(ship, facing = 1) {
+      const y = Math.min(surface - 1, ship.y + 6);
+      return { x: ship.x, y, startY: y, vx: ship.vx * 0.45, vy: Math.max(0, ship.vy), angle: 0, facing };
+    }
+
+    function advanceFall(fall, dt) {
+      fall.vy = Math.min(540, fall.vy + dt * 510);
+      fall.x = clamp(fall.x + fall.vx * dt, 0, worldWidth);
+      fall.y = Math.min(surface, fall.y + fall.vy * dt);
+      const drop = (fall.y - fall.startY) / (surface - fall.startY);
+      fall.angle = -Math.PI * smooth(clamp(drop, 0, 1));
+    }
+
+    function camera(run, x, y, dt) {
+      const ease = 1 - Math.exp(-5 * dt);
+      const diving = run.phase === 'dive';
+      const start = diving ? run.diveStart : null;
+      let targetX = clamp((start?.x ?? x) - width / 2, 0, worldWidth - width);
+      let targetY = clamp((start ? start.y - 6 : y) - height / 2, 0, surface - height + 140);
+      if (diving) {
+        // Ease from the bowl's combat framing to Fish's unrestricted path.
+        const blend = smooth(clamp(run.phaseTime / 0.85, 0, 1));
+        const focus = lerp(0.5, 0.65, clamp((y - surface) / 120, 0, 1));
+        const diveY = clamp(y - height * focus, 0, surface - height * 0.1);
+        targetX = lerp(targetX, x - width / 2, blend);
+        targetY = lerp(targetY, diveY, blend);
+      }
+      run.camera.x = lerp(run.camera.x, targetX, ease);
+      run.camera.y = lerp(run.camera.y, targetY, ease);
+    }
+
+    const swimTime = 0.82;
+    const surfaceTime = 2.2;
+    const landingTime = 3.58;
+    const settleTime = landingTime + 0.34;
+    const smooth = t => t * t * (3 - 2 * t);
+
+    function bezier(a, b, c, d, t) {
+      const ab = lerp(a, b, t), bc = lerp(b, c, t), cd = lerp(c, d, t);
+      const left = lerp(ab, bc, t), right = lerp(bc, cd, t);
+      return [lerp(left, right, t), right - left];
+    }
+
+    function exitWall(run) {
+      const { w, h } = game.view;
+      if (run.wall?.w === w && run.wall.h === h) return run.wall;
+      const edge = game.border() / w * width;
+      const gap = game.gapH() / h * height / 2;
+      const top = surface + 35, middle = top + height / 2;
+      const span = [top - 100, top + height + 100];
+      const seed = 23;
+      const left = -150;
+      const tileWidth = Math.ceil(edge + 65 - left);
+      const upper = game.makeRock([[left, top - 100], [edge, top - 100],
+        [edge, middle - gap], [left, middle - gap]], [false, true, true, false], seed, span);
+      const lower = game.makeRock([[left, top + height + 100], [left, middle + gap],
+        [edge, middle + gap], [edge, top + height + 100]], [false, true, true, false], seed, span);
+      const tile = game.bake(`airship-exit:${w}:${h}`, tileWidth, height, () => {
+        game.ctx.translate(-left, -top);
+        game.paintRock(upper, seed);
+        game.paintRock(lower, seed);
+      });
+      return run.wall = { w, h, clear: edge + 65, tile, tileWidth, left, top };
+    }
+
+    function openingSwim(run, ship, dt) {
+      const t = run.phaseTime;
+      if (!run.entry) {
+        const fish = game.fish;
+        run.entry = { ...aimAt(run, fish.x, fish.y), len: fish.len * width / game.view.w };
+      }
+      const entry = run.entry;
+      const clear = exitWall(run).clear;
+      const riseX = Math.min(entry.x + clear + 90, ship.x - 350);
+      const shoreX = ship.x - 165;
+      if (t < swimTime) {
+        const progress = t / swimTime;
+        run.camera.x = clear * progress;
+        return { x: lerp(entry.x, riseX, progress), y: entry.y, angle: 0, len: entry.len, alpha: 1 };
+      }
+      if (t < surfaceTime) {
+        const progress = (t - swimTime) / (surfaceTime - swimTime);
+        const [x, vx] = bezier(riseX, riseX + 125, shoreX - 22, shoreX, progress);
+        const [y, vy] = bezier(entry.y, entry.y, surface + 132, surface + 6, progress);
+        run.camera.x = lerp(clear, 340, smooth(progress));
+        run.camera.y = lerp(surface + 35, surface - 370, smooth(progress));
+        return { x, y, angle: Math.atan2(vy, vx), len: entry.len, alpha: 1 };
+      }
+      if (t < landingTime) {
+        const jump = (t - surfaceTime) / (landingTime - surfaceTime);
+        const [x, vx] = bezier(shoreX, shoreX + 22, ship.x, ship.x, jump);
+        const [y, vy] = bezier(surface + 6, surface - 208, ship.y - 162, ship.y + 2, jump);
+        return { x, y, angle: Math.atan2(vy, vx), len: lerp(entry.len, 28, smooth(jump)), alpha: 1 };
+      }
+      if (t < settleTime) {
+        const settle = (t - landingTime) / (settleTime - landingTime);
+        return { x: ship.x, y: ship.y + 2 + 4 * smooth(settle),
+          angle: lerp(Math.PI / 2, 0, smooth(settle)), len: 28, alpha: 1 };
+      }
+      moveShip(run, ship, dt, 0, 0.85);
+      if (ship.y < surface - 385) { run.phase = 'fight'; run.phaseTime = 0; }
+      return { x: ship.x, y: ship.y, angle: 0, alpha: 0 };
+    }
+
+    function splashAtSurface(run, pose, diving) {
+      const previous = run.pose;
+      const fraction = previous && previous.y !== pose.y
+        ? clamp((surface - previous.y) / (pose.y - previous.y), 0, 1) : 1;
+      const power = diving ? 1.18 : 1;
+      run.splash = {
+        x: previous ? lerp(previous.x, pose.x, fraction) : pose.x,
+        at: run.time, power,
+        droplets: Array.from({ length: 32 }, (_, i) => ({
+          vx: (i % 2 ? 1 : -1) * rand(24, 170) * power,
+          vy: rand(75, 215) * power, size: rand(1.2, 4.4)
+        }))
+      };
+      if (diving) game.sound()?.bigSplash();
+      else game.sound()?.splash(0.75);
+    }
+
+    function steer(room, dt, [dx, dy]) {
+      const run = room.flight;
+      const ship = run.ships[0];
+      run.time += dt;
+      run.sockWind = lerp(run.sockWind, run.wind, 1 - Math.exp(-3.5 * dt));
+      run.blasts = run.blasts.filter(blast => run.time - blast.at < blast.duration);
+      run.phaseTime += dt;
+      let pose = { x: ship.x, y: ship.y, alpha: 0, angle: 0 };
+      if (run.phase !== 'fight' && run.shots.length) projectiles(run, dt, false);
+      if (run.phase === 'intro') {
+        pose = openingSwim(run, ship, dt);
+        if (!run.bowlLanded && run.phaseTime >= landingTime) {
+          run.bowlLanded = true;
+          game.sound()?.splash(0.22);
+        }
+        if (run.pose?.y >= surface && pose.y < surface) splashAtSurface(run, pose, false);
+      } else if (run.phase === 'fight') {
+        if (run.previewStrike) {
+          const shark = run.ships[3];
+          damage(shark, 'bowl', shark.hp, run, { x: shark.x - 24, y: shark.y + 5 });
+          run.previewStrike = false;
+          run.previewEnding = true;
+        }
+        if (run.time >= run.windAt) shiftWind(run);
+        moveShip(run, ship, dt, dx, dy < 0 ? 1 : 0);
+        const aim = game.aim;
+        if (aim.inside) {
+          const p = aimAt(run, aim.x, aim.y);
+          ship.aim = Math.atan2(p.y - ship.y - 38, p.x - ship.x);
+          if (aim.firing) shoot(run, ship);
+        }
+        moveSurvivors(run, dt);
+        projectiles(run, dt);
+        if (ship.hp <= 0) {
+          run.phase = 'sinking';
+          run.phaseTime = 0;
+          run.fall = startFall(ship);
+          pose = { ...run.fall, len: 28, alpha: 1 };
+        }
+        else if (run.ships[3].hp <= 0) {
+          run.phase = 'victory';
+          run.phaseTime = 0;
+          game.prepareRoom();
+        }
+      } else if (run.phase === 'sinking') {
+        const fall = run.fall;
+        advanceFall(fall, dt);
+        pose = { ...fall, len: 28, alpha: 1 };
+        if (fall.y === surface) {
+          run.phase = 'failed';
+          game.sound()?.splash(0.65);
+        }
+      } else if (run.phase === 'failed') {
+        pose = run.pose;
+      } else if (run.phase === 'victory') {
+        moveSurvivors(run, dt);
+        if (wreckTop(run.ships[3]) >= run.camera.y + height) {
+          run.sharkOffscreenAt ??= run.phaseTime;
+          if (run.phaseTime - run.sharkOffscreenAt >= 0.5) {
+            run.phase = 'dive';
+            run.phaseTime = 0;
+            const direction = ship.x > worldWidth - 180 ? -1 : 1;
+            // Convert the 60-degree screen angle to the battle's world coordinates.
+            const scale = (game.view.h / height) / (game.view.w / width);
+            const horizontalSpeed = diveLaunchSpeed * scale / Math.tan(Math.PI / 3);
+            run.diveStart = { x: ship.x, y: ship.y + 6, direction, horizontalSpeed };
+            game.sound()?.splash(0.18);
+            pose = { x: ship.x, y: ship.y + 6, angle: Math.atan2(-diveLaunchSpeed, horizontalSpeed),
+              facing: direction, len: 28, alpha: 1 };
+            game.sound()?.eagle();
+          }
+        } else {
+          run.sharkOffscreenAt = undefined;
+        }
+      } else if (run.phase === 'dive') {
+        const t = run.phaseTime;
+        moveSurvivors(run, dt);
+        const start = run.diveStart;
+        const launchSpeed = diveLaunchSpeed, acceleration = 242;
+        const touchdown = (launchSpeed + Math.sqrt(launchSpeed ** 2 + 2 * acceleration * (surface - start.y))) / acceleration;
+        const swimTime = Math.max(0, t - touchdown);
+        const impactSpeed = acceleration * touchdown - launchSpeed;
+        const swimSpeed = 260, waterDrag = 3;
+        const y = t < touchdown ? start.y - launchSpeed * t + acceleration * t * t / 2 :
+          surface + swimSpeed * swimTime + (impactSpeed - swimSpeed) * (1 - Math.exp(-waterDrag * swimTime)) / waterDrag;
+        const reach = clamp(t / diveArcTime, 0, 1);
+        const [distance, tangent] = bezier(0, start.horizontalSpeed * diveArcTime / 3, 116, 116, reach);
+        const angle = Math.atan2(acceleration * Math.min(t, touchdown) - launchSpeed, tangent * 3 / diveArcTime);
+        pose = { x: start.x + start.direction * distance, y, angle,
+          facing: start.direction, len: lerp(28, 74, smooth(reach)), alpha: 1 };
+        if (y >= surface && !run.diveSplash) {
+          run.diveSplash = true;
+          splashAtSurface(run, pose, true);
+        }
+        if (y >= surface + 180) {
+          // Translate the battle into the sea's coordinate system around the jump.
+          const waveOffset = start.x - seaMouth;
+          run.stats.airshipCleared = true;
+          run.stats.airshipBossOnly = run.ships[3].killedByFish &&
+            !run.ships.slice(1, 3).some(escort => escort.killedByFish);
+          run.stats.airshipSwept = run.ships.slice(1).every(enemy => enemy.killedByFish);
+          game.beatRoom();
+          if (game.nextRoom(room, { review: !!run.previewEnding, seaEntry: {
+            x: pose.x - waveOffset, y: pose.y, angle: pose.facing < 0 ? Math.PI - pose.angle : pose.angle,
+            facing: pose.facing, time: run.time, waveOffset,
+            splash: run.splash && { ...run.splash, x: run.splash.x - waveOffset },
+            camera: { x: run.camera.x - waveOffset, y: run.camera.y }
+          } })) return { ...point(run, pose.x, pose.y), positioned: true, len: 76 * game.view.w / width };
+          room.gone.right = room.opened.right = true;
+          room.gone.bottom = room.opened.bottom = room.titled;
+          run.phase = 'complete';
+          return { x: game.view.w / 2, y: game.view.h / 2, positioned: true, len: 75 };
+        }
+      }
+      wreckage(run, dt);
+      if (run.phase !== 'intro' || run.phaseTime >= settleTime) {
+        camera(run, pose.x, pose.y, dt);
+      }
+      run.pose = pose;
+      return { ...point(run, pose.x, pose.y), positioned: true, facing: 1, len: pose.len ? pose.len / width * game.view.w : 76 };
+    }
+
+    function oval(ctx, x, y, rx, ry, color) {
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    function shape(ctx, points, color) {
+      ctx.beginPath();
+      points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+
+    function fillPath(ctx, path, color) {
+      ctx.fillStyle = color;
+      ctx.fill(new Path2D(path));
+    }
+
+    function drawShot(ctx, shot) {
+      for (let i = 0; i < shot.trail.length; i++) {
+        const { x, y } = shot.trail[i];
+        const t = (i + 1) / shot.trail.length;
+        oval(ctx, x, y, 2 + (1 - t) * 4, 2 + (1 - t) * 4, `rgba(194, 181, 156, ${t * 0.33})`);
+      }
+      const iron = ctx.createRadialGradient(shot.x - 2, shot.y - 2, 0.2, shot.x, shot.y, 5.5);
+      iron.addColorStop(0, '#b6bbaf');
+      iron.addColorStop(0.36, '#596675');
+      iron.addColorStop(1, '#201e2b');
+      oval(ctx, shot.x, shot.y, 5.5, 5.5, iron);
+    }
+
+    function drawBlast(ctx, blast, time) {
+      const t = (time - blast.at) / blast.duration;
+      const radius = blast.size * (0.31 + t * 0.69);
+      ctx.save();
+      ctx.translate(blast.x, blast.y);
+      ctx.globalAlpha = (1 - t) ** 1.3;
+      for (const particle of blast.particles) {
+        const offset = radius * particle.distance;
+        const x = Math.cos(particle.angle) * offset, y = Math.sin(particle.angle) * offset;
+        const r = radius * particle.radius;
+        oval(ctx, x, y, r * 1.18, r, t < 0.26 ? '#d9ac77' : '#69747a');
+        if (t < 0.45) oval(ctx, x * 0.76, y * 0.76, r * 0.62, r * 0.54, '#ffd393');
+      }
+      if (t < 0.42) {
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius);
+        glow.addColorStop(0, '#fffce5');
+        glow.addColorStop(0.24, '#fff0b8');
+        glow.addColorStop(0.52, '#ffb95a9c');
+        glow.addColorStop(1, '#ed793c00');
+        oval(ctx, 0, 0, radius, radius, glow);
+      }
+      ctx.restore();
+    }
+
+    function text(ctx, value, x, y, size, color = '#fff4d9', outline = false) {
+      ctx.font = `700 ${size}px Archivo, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      if (outline) {
+        ctx.strokeStyle = '#251820';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(value, x, y);
+      }
+      ctx.fillText(value, x, y);
+    }
+
+    function pilot(ctx, kind, x, y, size, time, facing, angle = 0) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle * facing);
+      ctx.scale(kind === 'puffer' ? -facing : facing, 1);
+      game.paintApocCreature(kind, 0, 0, size, time);
+      ctx.restore();
+    }
+
+    function paintPose(ctx, pose, effort = 1, absoluteHeading = false) {
+      const correction = game.view.w / width / (game.view.h / height);
+      const facing = pose.facing ?? 1;
+      const heading = absoluteHeading && facing < 0 ? pose.angle - Math.PI : pose.angle;
+      const angle = Math.atan2(Math.sin(heading) / correction, Math.cos(heading)) * (absoluteHeading ? 1 : facing);
+      ctx.save();
+      ctx.translate(pose.x, pose.y);
+      ctx.scale(1, correction);
+      game.paintFish(0, 0, angle, facing, pose.len ?? 74, 'tricorn', 0, effort);
+      ctx.restore();
+    }
+
+    function balloon(ctx, ship, x, y) {
+      const s = ship.scale;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(s, s * balloonHeight);
+      const envelope = new Path2D('M 0 -48 C -46 -48 -61 -19 -48 9 C -41 27 -20 38 -12 50 Q 0 54 12 50 C 20 38 41 27 48 9 C 61 -19 46 -48 0 -48 Z');
+      const cover = ctx.createRadialGradient(-20, -27, 4, -5, -8, 68);
+      cover.addColorStop(0, '#ffe7ba72');
+      cover.addColorStop(0.45, '#ffc59013');
+      cover.addColorStop(0.7, '#15243739');
+      cover.addColorStop(1, '#101724e8');
+      ctx.save();
+      ctx.clip(envelope);
+      ctx.fillStyle = ship.pilot === 'fish' ? '#131418' : '#425c71';
+      ctx.fillRect(-56, -49, 112, 105);
+      const player = ship.pilot === 'fish';
+      if (player) jollyRoger(ctx);
+      else {
+        fillPath(ctx, 'M -12 -49 C -38 -22 -28 34 -7 52 L 7 52 C 28 34 38 -22 12 -49 Z', '#ded9c9');
+        fillPath(ctx, 'M 12 -49 L 57 -49 L 57 54 L 7 54 C 28 34 38 -22 12 -49 Z', '#a14448');
+        fillPath(ctx, 'M -38 25 Q -28 18 -17 27 Q -8 19 0 29 Q 8 19 17 27 Q 28 18 38 25 L 18 42 Q 10 36 0 43 Q -10 36 -18 42 Z', '#c48c57');
+      }
+      ctx.fillStyle = cover;
+      ctx.fillRect(-56, -49, 112, 105);
+      ctx.strokeStyle = player ? '#aaa6a233' : '#f4d5a442';
+      ctx.lineWidth = 1.25;
+      for (const seam of [-48, -25, 0, 25, 48]) {
+        ctx.beginPath();
+        ctx.moveTo(0, -48);
+        ctx.bezierCurveTo(seam * 1.32, -36, seam * 1.18, 23, seam * 0.23, 50);
+        ctx.stroke();
+      }
+      for (const tear of ship.tears) drawTear(ctx, tear);
+      if (ship.wreck === 'balloon' && !ship.tears.length) {
+        drawTear(ctx, { x: -10, y: -20, size: 17, angle: -0.6, curl: 0.2 });
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#192b35';
+      ctx.lineWidth = 1.4;
+      ctx.stroke(envelope);
+      oval(ctx, 0, 50, 12, 3.5, '#6c5544');
+      ctx.restore();
+    }
+
+    function jollyRoger(ctx) {
+      const bone = '#eee7d2';
+      for (const angle of [-0.48, 0.48]) {
+        ctx.save();
+        ctx.translate(0, 14);
+        ctx.rotate(angle);
+        fillPath(ctx, 'M -15 -2 C -20 -7 -23 -1 -19 1 C -22 5 -17 8 -14 3 Q 0 1 14 3 C 17 8 22 5 19 1 C 23 -2 20 -7 15 -2 Q 0 0 -15 -2 Z', bone);
+        ctx.restore();
+      }
+      fillPath(ctx, 'M -20 -4 L -12 -8 Q -7 -18 3 -17 C 11 -17 17 -13 20 -8 L 17 -4 L 9 -3 L 15 1 C 5 8 -6 4 -12 -1 L -21 3 L -18 -1 Z', bone);
+      fillPath(ctx, 'M -12 -7 L -17 -14 L -14 -16 L -7 -10 Z', bone);
+      oval(ctx, 9, -10, 4.2, 3.7, '#222127');
+      oval(ctx, 17, -7.4, 1, 0.8, '#222127');
+      fillPath(ctx, 'M -5 -8 Q -8 -4 -4 1 L -2 0 Q -5 -4 -2 -7 Z', '#222127');
+    }
+
+    function drawTear(ctx, tear) {
+      ctx.save();
+      ctx.translate(tear.x, tear.y);
+      ctx.rotate(tear.angle);
+      ctx.scale(tear.size, tear.size);
+      const rip = new Path2D(`M -1 -0.27 Q -0.51 -0.23 -0.35 -0.46 L -0.19 -0.19
+        Q 0.3 ${-0.56 + tear.curl} 0.51 -0.33 L 1 -0.04 Q 0.64 0.01 0.42 0.19
+        L 0.22 0.44 L 0.04 0.21 Q -0.41 0.56 -0.52 0.22 Z`);
+      ctx.strokeStyle = '#dab086a4';
+      ctx.lineWidth = 0.14;
+      ctx.stroke(rip);
+      ctx.fillStyle = '#192231';
+      ctx.fill(rip);
+      ctx.restore();
+    }
+
+    function drawShip(ctx, run, ship) {
+      const s = ship.scale;
+      if (ship.fled) return;
+      if (ship.detached) balloon(ctx, ship, ship.detached.x, ship.detached.y);
+      if (ship.y > surface + 130) return;
+      if (ship.wreck === 'bowl') return;
+      balloon(ctx, ship, ship.x, ship.y - balloonOffset * s);
+      ctx.save();
+      ctx.translate(ship.x, ship.y);
+      ctx.scale(s, s);
+      if (ship.fire) drawBalloonFire(ctx, run, ship.fire);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#513b30';
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      for (const side of [-1, 1]) {
+        ctx.moveTo(side * 10, 49 * balloonHeight - balloonOffset); ctx.lineTo(side * 18, -14);
+        ctx.moveTo(side * 14, -27); ctx.lineTo(side * 9, -21);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = '#b08c5e';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      if (ship.lift > 0.03 && !ship.wreck) drawFlame(ctx, run.time, ship.lift);
+      fillPath(ctx, 'M -16 -13 L -10 -23 L -6 -23 L -12 -13 Z M 16 -13 L 10 -23 L 6 -23 L 12 -13 Z', '#604d44');
+      oval(ctx, 0, -21, 9, 4.2, '#352d31');
+      oval(ctx, 0, -23, 8, 2.7, '#a78056');
+
+      const bowl = new Path2D('M -19 -13 C -18 -8 -29 -5 -27 10 C -25 25 -13 30 0 30 C 13 30 25 25 27 10 C 29 -5 18 -8 19 -13 Z');
+      const glass = ctx.createLinearGradient(-25, -19, 19, 26);
+      glass.addColorStop(0, '#e0f7e082');
+      glass.addColorStop(0.47, '#7bc7c657');
+      glass.addColorStop(1, '#1a3049d9');
+      ctx.save();
+      ctx.clip(bowl);
+      ctx.fillStyle = glass;
+      ctx.fillRect(-29, -16, 58, 47);
+      const bowlWater = ctx.createLinearGradient(0, -4, 0, 30);
+      bowlWater.addColorStop(0, '#5caab7bb');
+      bowlWater.addColorStop(1, '#24435be8');
+      fillPath(ctx, 'M -29 2 Q -12 9 4 3 Q 19 -3 29 2 L 29 32 L -29 32 Z', bowlWater);
+      if (ship.pilot === 'fish') {
+        if (!ship.wreck && run.phase !== 'dive' && (run.phase !== 'intro' || run.phaseTime >= landingTime)) {
+          const pose = run.phase === 'intro' && run.phaseTime < settleTime ? run.pose : null;
+          paintPose(ctx, { x: 0, y: pose ? pose.y - ship.y : 6, angle: pose?.angle ?? 0, len: 28 }, 0.5);
+        }
+      } else if (!ship.wreck) {
+        pilot(ctx, ship.pilot, 0, 7, 0.83, run.time, Math.sign(run.ships[0].x - ship.x) || 1);
+      }
+      if (run.ships[3].hp <= 0 && ship.pilot !== 'fish' && ship.hp > 0) {
+        for (let i = 0; i < 3; i++) {
+          const t = (run.time * 3 + i / 3) % 1;
+          oval(ctx, -13 + i * 13, -17 + t * 16, 2, 4, '#a8eafa');
+        }
+      }
+      ctx.strokeStyle = '#d5f8f3ce';
+      ctx.lineWidth = 0.8;
+      for (const crack of ship.cracks) {
+        ctx.beginPath();
+        crack.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#a4c9c7';
+      ctx.lineWidth = 1.5;
+      ctx.stroke(bowl);
+      ctx.strokeStyle = '#eefff0b8';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-16, -5);
+      ctx.quadraticCurveTo(-26, 4, -20, 14);
+      ctx.stroke();
+      oval(ctx, 0, -13, 19, 4.5, '#44646c');
+      ctx.strokeStyle = '#634735'; ctx.lineWidth = 3.8;
+      ctx.beginPath(); ctx.ellipse(0, -13, 19, 4.5, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#c6a06f'; ctx.lineWidth = 1.3;
+      ctx.setLineDash([2, 2]); ctx.stroke(); ctx.setLineDash([]);
+      for (const side of [-1, 1]) {
+        oval(ctx, side * 18, -14, 3.4, 3, '#bb9466');
+        fillPath(ctx, `M ${side * 23} 9 L ${side * 35} 6 L ${side * 38} 11 L ${side * 23} 16 Z`, '#604d44');
+        drawPropeller(ctx, side * 37, 9, ship.fans[(side + 1) / 2].phase);
+      }
+
+      fillPath(ctx, 'M -15 28 L 15 28 L 7 39 Q 0 48 -7 39 Z', '#754d35');
+      ctx.strokeStyle = '#b9895f';
+      ctx.lineWidth = 1.7;
+      ctx.stroke(new Path2D('M -15 28 L 15 28 L 7 39 Q 0 48 -7 39 Z'));
+      ctx.save(); ctx.translate(0, 38); ctx.rotate(ship.aim);
+      const recoil = clamp(1 - (run.time - ship.fired) / 0.14, 0, 1);
+      ctx.scale(1 - recoil * 0.3, 1);
+      const barrel = ctx.createLinearGradient(0, -8, 0, 9);
+      barrel.addColorStop(0, '#97a3a2');
+      barrel.addColorStop(0.31, '#4d5b64');
+      barrel.addColorStop(1, '#202630');
+      oval(ctx, -13, 0, 4, 4.5, '#4a5559');
+      fillPath(ctx, 'M -13 -3 Q -9 -8 -1 -8 L 26 -5.5 L 26 -7.5 L 34 -7.5 Q 38 -7 38 0 Q 38 7 34 7.5 L 26 7.5 L 26 5.5 L -1 8 Q -9 8 -13 3 Z', barrel);
+      oval(ctx, 35, 0, 3, 5.8, '#171e29');
+      oval(ctx, 0, 0, 3.4, 3.4, '#a67c53');
+      ctx.restore();
+      if (ship.pilot !== 'fish' && ship.hp > 0) {
+        const hp = 42 * ship.hp / ship.maxHp;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(-21, 58); ctx.lineTo(21, 58);
+        ctx.strokeStyle = '#291f2a'; ctx.lineWidth = 7; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(-21, 58); ctx.lineTo(-21 + hp, 58);
+        ctx.strokeStyle = '#ffb35c'; ctx.lineWidth = 4; ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawFlame(ctx, time, thrust) {
+      const sway = Math.sin(time * 21) * 2.5 + Math.sin(time * 37 + 0.7);
+      const tip = -13 - thrust * (11 + Math.sin(time * 28) * 3 + Math.sin(time * 53) * 1.5);
+      const shoulder = tip * 0.49;
+      ctx.save();
+      ctx.translate(0, -21);
+      const fire = ctx.createLinearGradient(0, tip, 0, 1);
+      fire.addColorStop(0, '#f05b2b');
+      fire.addColorStop(0.53, '#ff9a32');
+      fire.addColorStop(1, '#fff088');
+      fillPath(ctx, `M 0 1 C -10 1 -10 ${shoulder - 2} -5 ${shoulder}
+        Q ${sway - 1} ${tip + 6} ${sway} ${tip}
+        C ${sway + 4} ${tip + 5} 11 ${shoulder - 1} 8 -4 Q 5 0 0 1 Z`, fire);
+      fillPath(ctx, `M 0 0 C -5 -1 -4 -6 -2 -8 Q ${sway * 0.55} -10 ${sway * 0.65} ${tip * 0.63}
+        C ${sway + 4} -9 6 -2 0 0 Z`, '#fff3ab');
+      ctx.restore();
+    }
+
+    function drawBalloonFire(ctx, run, fire) {
+      const age = run.time - fire.at;
+      const spread = Math.min(1, age / 0.6);
+      const wind = run.wind / 67;
+      ctx.save();
+      ctx.translate(fire.x, fire.y);
+      for (let i = 0; i < 8; i++) {
+        const drift = (age * 0.8 + i * 0.14) % 1;
+        if (drift > age * 2) continue;
+        const x = wind * drift * 48 + Math.sin(i + drift * 4) * 9;
+        ctx.globalAlpha = 0.43 * (1 - drift);
+        oval(ctx, x, -12 - drift * 79, 5 + drift * 12, 5 + drift * 10, '#342c35');
+      }
+      for (let i = -1; i <= 1; i++) {
+        ctx.save();
+        const size = (0.47 + spread * 0.69) * (i === 0 ? 1 : 0.7);
+        ctx.globalAlpha = 0.94;
+        ctx.translate(i * (4 + 9 * spread), i === 0 ? -6 : 0);
+        ctx.rotate(wind * 0.28 + i * 0.27);
+        ctx.scale(size, size * 1.4);
+        ctx.translate(0, 21);
+        drawFlame(ctx, run.time + i * 0.27, 0.85);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function drawPropeller(ctx, x, y, phase) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(phase);
+      const blade = new Path2D('M 0 1 C 1 -4 2 -8 8 -13 Q 13 -15 14 -10 C 14 -4 8 1 2 3 Z');
+      const metal = ctx.createLinearGradient(0, 0, 13, -12);
+      metal.addColorStop(0, '#7a583b');
+      metal.addColorStop(0.55, '#ccaa6c');
+      metal.addColorStop(1, '#f1d49d');
+      ctx.fillStyle = metal;
+      for (let i = 0; i < 3; i++) {
+        ctx.fill(blade);
+        ctx.rotate(Math.PI * 2 / 3);
+      }
+      oval(ctx, 0, 0, 3.1, 3.1, '#715640');
+      oval(ctx, -0.5, -0.8, 1.35, 1.35, '#ecd1a0');
+      ctx.restore();
+    }
+
+    function landscape(ctx, run, w = width, h = height) {
+      const top = run.camera.y;
+      const sky = ctx.createLinearGradient(0, -top, 0, surface - top);
+      const skyColor = y => {
+        const t = clamp(y / surface, 0, 1);
+        return `rgb(${Math.round(12 + 93 * t)}, ${Math.round(17 + 122 * t)}, ${Math.round(33 + 123 * t)})`;
+      };
+      sky.addColorStop(0, skyColor(0));
+      sky.addColorStop(1, skyColor(surface));
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 38; i++) {
+        const x = i * 389 % worldWidth - run.camera.x;
+        const y = i * 173 % 580 - top;
+        if (x > 0 && x < w && y > 0 && y < h) oval(ctx, x, y, 1.2, 1.2, '#e0eee68c');
+      }
+      const horizon = surface - 95 - top;
+      if (horizon < h + 100) {
+        const haze = ctx.createLinearGradient(0, horizon - 190, 0, horizon + 90);
+        haze.addColorStop(0, '#e0b89800');
+        haze.addColorStop(0.67, '#dfb09454');
+        haze.addColorStop(1, '#e4c8a17a');
+        ctx.fillStyle = haze;
+        ctx.fillRect(0, horizon - 190, w, 280);
+      }
+      for (let i = 0; i < 17; i++) {
+        const x = (i * 377 + 150) % (worldWidth + 320) - run.camera.x * 0.68;
+        const y = 780 + i * 263 % 875 - top;
+        if (x < -200 || x > w + 200 || y < -70 || y > h + 70) continue;
+        const radius = 100 + (i * 13 % 58);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(1, 0.26);
+        const cloud = ctx.createRadialGradient(-18, -10, 4, 0, 0, radius);
+        cloud.addColorStop(0, '#e0d3c266');
+        cloud.addColorStop(0.58, '#9fa6aa3d');
+        cloud.addColorStop(1, '#7c899800');
+        oval(ctx, 0, 0, radius, radius, cloud);
+        ctx.restore();
+      }
+    }
+
+    function oceanGradient(ctx, y) {
+      const water = ctx.createLinearGradient(0, y, 0, y + seaFloor - surface);
+      water.addColorStop(0, '#497989');
+      water.addColorStop(0.09, '#285363');
+      water.addColorStop(1, '#122a40');
+      return water;
+    }
+
+    function ocean(ctx, run, w = width, h = height) {
+      const y = surface - run.camera.y;
+      if (y > h + 3) return;
+      ctx.fillStyle = oceanGradient(ctx, y);
+      if (y < -24) {
+        ctx.fillRect(0, 0, w, h);
+        return;
+      }
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      const splash = run.splash;
+      const age = splash ? run.time - splash.at : Infinity;
+      for (let x = 0; x < w + 5; x += 5) {
+        const worldX = x + run.camera.x;
+        const wave = Math.sin((worldX + (run.waveOffset ?? 0)) / 25 + run.time * 3) * 3;
+        let ripple = 0;
+        if (age < splashDuration) {
+          const front = Math.abs(worldX - splash.x) - age * 145;
+          ripple = Math.cos(front * 0.16) * Math.exp(-((front / 35) ** 2)) *
+            13 * splash.power * (1 - age / splashDuration);
+        }
+        ctx.lineTo(x, y + wave - ripple);
+      }
+      ctx.lineTo(w + 5, h); ctx.lineTo(0, h);
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+      const surfaceX = run.camera.x + (run.waveOffset ?? 0);
+      const wrap = w + 120;
+      for (let i = 0; i < 25; i++) {
+        const depth = (i * 23 + 9) % 120;
+        const x = ((i * 167 - surfaceX * 0.55 + run.time * 14) % wrap + wrap) % wrap - 60;
+        ctx.strokeStyle = depth < 18 ? '#e3cdaa3f' : '#a7d3cb22';
+        ctx.beginPath();
+        ctx.moveTo(x, y + depth);
+        ctx.quadraticCurveTo(x + 25, y + depth - 3, x + 75 - depth / 3, y + depth);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawSplash(ctx, run) {
+      if (!run.splash) return;
+      const { x, at, droplets, power } = run.splash;
+      const age = run.time - at;
+      if (age >= splashDuration) return;
+      const sy = surface - run.camera.y;
+      const sx = x - run.camera.x;
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.lineCap = 'round';
+      for (const delay of [0, 0.13, 0.27]) {
+        const spread = age - delay;
+        if (spread <= 0) continue;
+        const radius = (9 + spread * 145) * power;
+        ctx.globalAlpha = 0.82 * (1 - age / splashDuration) ** 1.35;
+        ctx.strokeStyle = '#b8e5e8';
+        ctx.lineWidth = 2 + 1.8 * (1 - age / splashDuration);
+        ctx.beginPath();
+        ctx.ellipse(0, 4, radius, 3 + spread * 15, 0, 0.12, Math.PI - 0.12);
+        ctx.stroke();
+        ctx.globalAlpha *= 0.55;
+        ctx.beginPath();
+        ctx.ellipse(0, 4, radius, 3 + spread * 15, 0, Math.PI + 0.12, Math.PI * 2 - 0.12);
+        ctx.stroke();
+      }
+      const burst = clamp(1 - age / 0.6, 0, 1);
+      if (burst > 0) {
+        ctx.globalAlpha = burst;
+        for (const side of [-1, 1]) {
+          ctx.save();
+          ctx.scale(side * power, power);
+          ctx.translate(age * 37, 0);
+          const rise = Math.sin(Math.PI * clamp(age / 0.54, 0, 1));
+          ctx.scale(1, 0.18 + rise);
+          fillPath(ctx, 'M 0 5 C 8 -5 14 -26 29 -30 Q 24 -19 26 -14 Q 33 -18 40 -17 Q 34 -9 30 -4 Q 22 6 0 5 Z', '#cbe9ea');
+          fillPath(ctx, 'M 0 5 Q 13 -3 20 -12 Q 21 -4 30 -4 Q 20 6 0 5 Z', '#84bdc8');
+          ctx.restore();
+        }
+      }
+      for (const drop of droplets) {
+        const dy = -drop.vy * age + 245 * age * age;
+        if (dy > 1) continue;
+        ctx.globalAlpha = clamp(1 - age / 0.95, 0, 1);
+        oval(ctx, drop.vx * age, dy, drop.size * (1 - age * 0.42), drop.size * 1.25, '#edfafa');
+      }
+      ctx.restore();
+    }
+
+    function healthBar(ctx, x, y, w, h, ratio) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, h / 2);
+      ctx.fillStyle = '#2a1c23';
+      ctx.fill();
+      if (ratio <= 0) return;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w * ratio, h, Math.min(h, w * ratio) / 2);
+      ctx.fillStyle = `hsl(${ratio * 120} 72% 56%)`;
+      ctx.fill();
+    }
+
+    const fishCarving = new Path2D('M -16 0 Q -12 -6 -6 -4 L -3 0 L -6 4 Q -12 6 -16 0 Z M -3 0 H 12 L 17 -5 L 17 5 L 12 0 M -1 0 Q 0 -3 3 -4 M -1 0 Q 0 3 3 4 M 4 0 Q 5 -3 8 -4 M 4 0 Q 5 3 8 4 M 9 0 Q 10 -2 12 -3 M 9 0 Q 10 2 12 3 M -11 -0.5 H -10');
+    function carveFish(ctx) {
+      ctx.save();
+      ctx.translate(88, 16);
+      ctx.rotate(0.035);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.translate(0, 1);
+      ctx.strokeStyle = '#edbd81';
+      ctx.lineWidth = 1.5;
+      ctx.stroke(fishCarving);
+      ctx.translate(0, -1);
+      ctx.strokeStyle = '#583426';
+      ctx.lineWidth = 1.7;
+      ctx.stroke(fishCarving);
+      ctx.restore();
+    }
+
+    const skullCarving = new Path2D('M 133 31 C 133 24 139 19 145 16 C 152 12 157 13 162 19 C 166 23 169 26 170 30 Q 171 32 168 34 L 165 35 L 161 33 L 160 37 L 156 34 L 154 37 L 151 34 Q 148 33 146 35 C 150 40 156 42 163 39 Q 166 38 165 41 C 164 44 161 46 156 46 C 150 47 145 44 141 40 Q 133 36 133 31 Z');
+    function carveSkull(ctx) {
+      ctx.save();
+      ctx.translate(154, 50);
+      ctx.rotate(-Math.PI / 4);
+      ctx.scale(1.5, 1.5);
+      ctx.translate(-150, -30);
+      ctx.fillStyle = '#97613e';
+      ctx.fill(skullCarving);
+      ctx.strokeStyle = '#482a24';
+      ctx.lineWidth = 1.05;
+      ctx.lineJoin = 'round';
+      ctx.stroke(skullCarving);
+      fillPath(ctx, 'M 147 21 Q 152 21 158 27 Q 155 30 151 28 Q 147 26 147 21 Z', '#4c2d25');
+      oval(ctx, 163, 29, 1.7, 1.3, '#553327');
+      ctx.strokeStyle = '#654033';
+      ctx.lineWidth = 1.2;
+      ctx.lineCap = 'round';
+      ctx.stroke(new Path2D('M 141 25 Q 137 30 141 36 M 144 27 Q 141 31 144 34'));
+      ctx.restore();
+    }
+
+    const woodVines = new Path2D('M 25 17 C 35 10 44 12 51 17 Q 60 23 64 17 Q 65 12 60 14 M 34 13 Q 38 9 44 11 Q 42 13 39 14 M 49 16 Q 46 21 42 20 Q 43 17 46 16 M 111 18 Q 118 13 125 17 Q 128 20 124 21 M 116 16 Q 117 12 122 13 Q 121 15 118 16 M 10 59 C 32 56 45 61 62 58 Q 67 56 65 55 M 77 59 C 92 56 105 61 122 58');
+
+    const sharkJaw = new Path2D('M 0 -1 C -3 -1 -5 -4 -8 -2 C -13 0 -13 5 -16 9 C -19 14 -15 16 -13 17 C -11 23 -6 24 0 24 C 6 24 11 23 13 17 C 15 16 19 14 16 9 C 13 5 13 0 8 -2 C 5 -4 3 -1 0 -1 Z');
+    const jawOpening = new Path2D('M 0 2 C -6 0 -10 4 -12 9 C -15 15 -9 21 0 21 C 9 21 15 15 12 9 C 10 4 6 0 0 2 Z');
+    // Four teeth per side in each row. The opposite side is mirrored.
+    const jawTeeth = new Path2D('M 0.35 0.5 L 2.75 0.6 L 1.8 6.4 Z M 3.1 0.6 L 5.5 1 L 4.4 6.3 Z M 5.85 0.9 L 8.15 2.1 L 7.2 7.2 Z M 8.5 2.5 L 10.9 4.8 L 9.8 8.7 Z M 0.35 22.2 L 2.75 22.1 L 1.65 17.2 Z M 3.1 22 L 5.55 21.8 L 4.15 16.8 Z M 5.95 21.6 L 8.35 20.8 L 6.9 16.2 Z M 8.7 20.6 L 11.15 18.9 L 9.4 15.3 Z');
+
+    function carveSharkJaw(ctx) {
+      ctx.save();
+      ctx.fillStyle = '#c59464';
+      ctx.fill(sharkJaw);
+      ctx.strokeStyle = '#59372a';
+      ctx.lineWidth = 1.3;
+      ctx.stroke(sharkJaw);
+      ctx.fillStyle = '#4d2b24';
+      ctx.fill(jawOpening);
+      ctx.clip(jawOpening);
+      ctx.fillStyle = '#dfba86';
+      ctx.fill(jawTeeth);
+      ctx.scale(-1, 1);
+      ctx.fill(jawTeeth);
+      ctx.restore();
+    }
+
+    function woodPanel(ctx, bottom) {
+      ctx.save();
+      ctx.translate(width / 2, bottom - 68);
+      const border = new Path2D('M -138 72 L -142 10 Q -116 2 -80 6 Q -42 0 -22 3 Q 0 -3 22 3 Q 42 0 80 6 Q 116 2 142 10 L 138 72');
+      const outline = new Path2D(border);
+      outline.closePath();
+      const wood = ctx.createLinearGradient(0, 2, 0, 68);
+      wood.addColorStop(0, '#bd8551');
+      wood.addColorStop(0.32, '#99623d');
+      wood.addColorStop(1, '#503027');
+      ctx.fillStyle = wood;
+      ctx.fill(outline);
+      ctx.strokeStyle = '#382125';
+      ctx.lineWidth = 6;
+      ctx.stroke(border);
+      ctx.strokeStyle = '#e0a96b';
+      ctx.lineWidth = 2;
+      ctx.stroke(border);
+      ctx.save();
+      ctx.clip(outline);
+      for (let i = 0; i < 22; i++) {
+        const y = 6 + i * 2.75;
+        ctx.strokeStyle = i % 3 === 0 ? '#e6ae6d62' : '#48212645';
+        ctx.lineWidth = i % 3 === 0 ? 1 : 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-172, y);
+        ctx.bezierCurveTo(-87, y - 13 + i * 0.8, 30, y + 10 - i * 0.3, 171, y - 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.save();
+      ctx.clip(outline);
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#d6a26c';
+        ctx.lineWidth = 1;
+        ctx.translate(0, 1);
+        ctx.stroke(woodVines);
+        ctx.translate(0, -1);
+        ctx.strokeStyle = '#67402e';
+        ctx.lineWidth = 1.4;
+        ctx.stroke(woodVines);
+        carveFish(ctx);
+        ctx.restore();
+      }
+      ctx.restore();
+      carveSharkJaw(ctx);
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        carveSkull(ctx);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function windSock(ctx, run, bottom) {
+      ctx.save();
+      const scale = 1.5;
+      ctx.translate(width - 117, bottom + 4);
+      ctx.scale(scale, scale);
+      ctx.lineCap = 'round';
+      const wind = run.sockWind;
+      const strength = clamp((Math.abs(wind) - 22) / 45, 0, 1);
+      const engagement = clamp(Math.abs(wind) / 22, 0, 1);
+      const time = run.time;
+      const segments = 20;
+      const upper = [], lower = [];
+      let x = 0, y = -53;
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const bendStart = lerp(0.18, 0.62, strength);
+        const bend = smooth(clamp((t - bendStart) / (1 - bendStart), 0, 1));
+        const flutter = Math.sin(time * (8 + strength * 6) - t * 8) * (0.07 + 0.06 * strength) * t * t;
+        const pitch = bend * lerp(1.52, 0.1, strength) + flutter;
+        const angle = lerp(Math.PI / 2, wind < 0 ? Math.PI - pitch : pitch, engagement);
+        const radius = lerp(9, 3.4, t);
+        const dx = Math.cos(angle), dy = Math.sin(angle);
+        upper.push([x + dy * radius, y - dx * radius]);
+        lower.push([x - dy * radius, y + dx * radius]);
+        x += dx * 66 / segments;
+        y += dy * 66 / segments;
+      }
+      const silhouette = [...upper, ...lower.slice().reverse()];
+      shape(ctx, silhouette, '#d44f32');
+      const band = segments / 5;
+      for (const stripe of [1, 3]) {
+        const start = stripe * band, end = start + band + 1;
+        shape(ctx, [...upper.slice(start, end), ...lower.slice(start, end).reverse()], '#f5e4cb');
+      }
+      const fabric = ctx.createLinearGradient(0, -62, 0, -18);
+      fabric.addColorStop(0, '#fff1d544');
+      fabric.addColorStop(1, '#4123385c');
+      shape(ctx, silhouette, fabric);
+      const poleEnd = (height - bottom) / scale + 6;
+      ctx.strokeStyle = '#252c38';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -66); ctx.lineTo(0, poleEnd);
+      ctx.moveTo(...upper[0]); ctx.lineTo(...lower[0]);
+      ctx.stroke();
+      ctx.strokeStyle = '#ada391';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-1, -65); ctx.lineTo(-1, poleEnd);
+      ctx.stroke();
+      oval(ctx, 0, -66, 3, 3, '#df8958');
+
+      ctx.strokeStyle = '#cce7ed';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 4; i++) {
+        const drift = (time * (0.38 + strength * 0.8) + i * 0.31) % 1;
+        const x = Math.sign(wind) * (drift * 108 - 54);
+        const y = -69 + i * 12;
+        const length = wind / 67 * (14 + i * 3);
+        ctx.globalAlpha = Math.sin(drift * Math.PI) * engagement * (0.14 + strength * 0.23);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.quadraticCurveTo(x + length * 0.45, y - 3, x + length, y - 1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function dashboard(ctx, run, review) {
+      const fish = run.ships[0];
+      const bottom = height - (review ? 50 : 0);
+      woodPanel(ctx, bottom);
+      healthBar(ctx, width / 2 - 124, bottom - 37, 248, 22, fish.hp / fish.maxHp);
+      text(ctx, `${Math.ceil(fish.hp)} / ${fish.maxHp} HP`, width / 2, bottom - 26, 15, '#fff4d9', true);
+      windSock(ctx, run, bottom);
+      for (const ship of run.ships.slice(1)) {
+        if (ship.hp <= 0 || ship.fled || shipInView(run, ship) || run.phase !== 'fight') continue;
+        const sx = ship.x - run.camera.x, sy = ship.y - run.camera.y;
+        const dx = sx - width / 2, dy = sy - height / 2;
+        const distance = Math.min((width / 2 - 32) / Math.max(1, Math.abs(dx)), (height / 2 - 105) / Math.max(1, Math.abs(dy)));
+        const px = width / 2 + dx * distance, py = height / 2 + dy * distance;
+        ctx.save(); ctx.translate(px, py); ctx.rotate(Math.atan2(dy, dx));
+        shape(ctx, [[12, -12], [29, 0], [12, 12]], colors[ship.pilot]);
+        ctx.restore();
+        oval(ctx, px, py, 17, 17, '#243542');
+        ctx.beginPath(); ctx.arc(px, py, 17, 0, Math.PI * 2);
+        ctx.strokeStyle = colors[ship.pilot]; ctx.lineWidth = 2; ctx.stroke();
+        const damaged = ship.hp < ship.maxHp;
+        pilot(ctx, ship.pilot, px, py - (damaged ? 3 : 0), 0.66, run.time, Math.sign(fish.x - ship.x) || 1);
+        if (damaged) healthBar(ctx, px - 11, py + 8, 22, 4.5, ship.hp / ship.maxHp);
+      }
+    }
+
+    const seaFloor = surface + height * 4;
+    const seaWidth = width * 2;
+    const seaMouth = seaWidth / 2;
+    const seaBackY = surface + height;
+
+    function revisit(room, pose) {
+      room.sea = { x: seaMouth, y: seaFloor - 95, angle: -Math.PI / 2, facing: 1,
+        vx: 0, vy: 0, time: 0, camera: { x: seaMouth - width / 2, y: seaFloor - height + 50 },
+        shots: [], shotAt: 0, dashAt: 0, ...pose };
+    }
+
+    function seaShot(room, x, y) {
+      const run = room.sea;
+      if (run.time < run.shotAt) return;
+      const angle = Math.atan2(run.camera.y + y * height / game.view.h - run.y, run.camera.x + x * width / game.view.w - run.x);
+      run.shots.push({ x: run.x, y: run.y, angle, at: run.time });
+      run.shotAt = run.time + 1;
+      game.sound()?.bubble(0.45);
+    }
+
+    function seaAction(room, key) {
+      if (!room.sea || key !== ' ' || document.activeElement?.matches('button, a')) return false;
+      const run = room.sea;
+      if (!run.breach && run.time >= run.dashAt) {
+        const [x, y] = game.keyDir();
+        const aim = game.aim;
+        const angle = x || y ? Math.atan2(y, x) : aim.inside
+          ? Math.atan2(run.camera.y + aim.y * height / game.view.h - run.y, run.camera.x + aim.x * width / game.view.w - run.x)
+          : run.angle;
+        run.dash = { angle, until: run.time + .28 };
+        run.dashAt = run.time + .75;
+        game.sound()?.bubble(.9);
+      }
+      return true;
+    }
+
+    function startBreach(fish, surfaceY, time) {
+      const flips = -fish.vy > 860 ? 2 : 1;
+      const duration = flips === 2 ? 1.22 : 0.98;
+      fish.breach = { time, duration, flips, vx: fish.vx * 0.32, surfaceY };
+      fish.y = surfaceY;
+      fish.dash = null;
+      game.sound()?.splash(0.35);
+    }
+
+    function advanceBreach(fish, time, dt, left, right) {
+      const jump = fish.breach;
+      const t = clamp((time - jump.time) / jump.duration, 0, 1);
+      fish.x = clamp(fish.x + jump.vx * dt, left, right);
+      fish.y = jump.surfaceY - (jump.flips === 2 ? 185 : 135) * 4 * t * (1 - t);
+      fish.angle = -Math.PI / 2 + Math.PI * t + fish.facing * jump.flips * Math.PI * 2 * smooth(t);
+      if (t === 1) {
+        fish.breach = null;
+        fish.y = jump.surfaceY + 19;
+        fish.angle = Math.PI / 2;
+        fish.vx = jump.vx;
+        fish.vy = 215;
+        game.sound()?.splash(0.32);
+      }
+    }
+
+    function swimSea(room, dt, [dx, dy]) {
+      const run = room.sea;
+      run.time += dt;
+      const dash = run.dash?.until > run.time ? run.dash : null;
+      const ease = dash ? 1 : 1 - Math.exp(-11 * dt);
+      if (run.bounceUntil > run.time) {
+        run.vx *= Math.exp(-3.8 * dt);
+        run.vy *= Math.exp(-3.8 * dt);
+      } else {
+        run.vx = lerp(run.vx, dash ? Math.cos(dash.angle) * 1050 : dx * 295, ease);
+        run.vy = lerp(run.vy, dash ? Math.sin(dash.angle) * 1050 : dy * 295, ease);
+      }
+      if (Math.hypot(run.vx, run.vy) > 14) run.angle = Math.atan2(run.vy, run.vx);
+      if (Math.abs(run.vx) > 8) run.facing = Math.sign(run.vx);
+      const atBackMouth = Math.abs(run.y - seaBackY) < game.gapH() * height / game.view.h / 2;
+      if (run.breach) advanceBreach(run, run.time, dt, 46, seaWidth - 46);
+      else if (dash && run.vy < 0 && run.y + run.vy * dt <= surface + 19) startBreach(run, surface, run.time);
+      else {
+        const rawX = run.x + run.vx * dt, rawY = run.y + run.vy * dt;
+        run.x = clamp(rawX, atBackMouth ? 20 : 46, seaWidth - 46);
+        run.y = clamp(rawY, surface + 19, seaFloor - 17);
+        const hitSide = run.x !== rawX && !(atBackMouth && rawX < run.x);
+        const hatchMouth = Math.abs(run.x - seaMouth) < game.holeW() * width / game.view.w / 2;
+        const hitFloor = run.y !== rawY && !hatchMouth;
+        if (dash && (hitSide || hitFloor)) {
+          run.dash = null;
+          run.vx *= hitSide ? -0.70 : 0.32;
+          run.vy *= hitFloor ? -0.70 : 0.32;
+          run.bounceUntil = run.time + 0.39;
+          game.sound()?.thump?.();
+        } else {
+          if (hitSide) run.vx = 0;
+          if (hitFloor) run.vy = 0;
+        }
+      }
+      const cameraY = clamp(run.y - height / 2, surface - (run.breach ? 245 : 80), seaFloor - height + 50);
+      run.camera.x = lerp(run.camera.x, clamp(run.x - width / 2, 0, seaWidth - width), 1 - Math.exp(-8 * dt));
+      run.camera.y = lerp(run.camera.y, cameraY, 1 - Math.exp(-8 * dt));
+      const aim = game.aim;
+      if (aim.firing && aim.inside) seaShot(room, aim.x, aim.y);
+      run.shots = run.shots.filter(shot => run.time - shot.at < 1.5);
+      const nose = 36;
+      if (!run.breach && run.vy > 0 && run.y + nose >= seaFloor &&
+          Math.abs(run.x - seaMouth) < game.holeW() * width / game.view.w / 2) {
+        game.nextRoom(room, { seaEntry: { ...run, fromHatch: true } });
+      } else if (run.vx < 0 && run.x - nose <= 0 && atBackMouth) game.goBackWorld();
+      return { x: (run.x - run.camera.x) * game.view.w / width, y: (run.y - run.camera.y) * game.view.h / height,
+        positioned: true, facing: run.facing, len: 76 * game.view.w / width };
+    }
+
+    function seaRock() {
+      const half = game.holeW() * width / game.view.w / 2;
+      const left = game.makeRock([[-120, 90], [-120, 0], [seaMouth - half, 0], [seaMouth - half, 90]],
+        [false, true, true, false], 9, [0, seaWidth]);
+      const right = game.makeRock([[seaWidth + 120, 90], [seaMouth + half, 90], [seaMouth + half, 0], [seaWidth + 120, 0]],
+        [false, true, true, false], 12, [0, seaWidth]);
+      return game.bake(`airship-sea-floor:${half}`, seaWidth, 128, () => {
+        game.ctx.translate(0, 30);
+        game.paintRock(left, 9, .4);
+        game.paintRock(right, 12, .4);
+      }, 1);
+    }
+
+    function seaWall(i) {
+      const gap = game.gapH() * height / game.view.h / 2;
+      const depth = seaFloor - surface;
+      const wallTop = -95, wallBottom = depth + 95, inset = 28;
+      const mouthY = seaBackY - surface;
+      return game.bake(`airship-sea-wall:${i}:${gap}`, 180, wallBottom - wallTop, () => {
+        const sides = [
+          [[-130, wallBottom], [-130, wallTop], [inset, wallTop], [inset, mouthY - gap], [-130, mouthY - gap]],
+          [[-130, wallBottom], [-130, mouthY + gap], [inset, mouthY + gap], [inset, wallBottom]],
+          [[95, wallTop], [95, wallBottom], [-inset, wallBottom], [-inset, wallTop]]
+        ];
+        game.ctx.translate(i === 2 ? 45 : 130, -wallTop);
+        const rock = game.makeRock(sides[i], [false, false, true, i === 0], 23 + i, [wallTop, wallBottom]);
+        game.paintRock(rock, 23 + i, 0.4);
+      }, 1);
+    }
+
+    const seaParticles = (() => {
+      let seed = 193;
+      const sample = () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+      return Array.from({ length: 145 }, () => ({
+        x: sample() * seaWidth, y: surface + sample() * (seaFloor - surface),
+        phase: sample() * Math.PI * 2, radius: 0.5 + sample() * 1.25, alpha: 0.08 + sample() * 0.18
+      }));
+    })();
+
+    function paintSea(ctx, run, { floor = true, walls = true, lights = true, particles = 1, w = width, h = height } = {}) {
+      ctx.save();
+      if (run.camera.y < surface + 24) landscape(ctx, run, w, h);
+      ocean(ctx, run, w, h);
+      ctx.translate(-run.camera.x, -run.camera.y);
+      for (const mote of seaParticles) {
+        const y = mote.y + Math.sin(mote.phase + run.time * 0.33) * 5;
+        const x = mote.x + Math.cos(mote.phase + run.time * 0.21) * 16;
+        if (y > surface + 8 && y >= run.camera.y && y < run.camera.y + h &&
+            x >= run.camera.x && x < run.camera.x + w) {
+          oval(ctx, x, y, mote.radius, mote.radius, `rgba(181,219,229,${mote.alpha * particles})`);
+        }
+      }
+      for (const shot of run.shots ?? []) {
+        const travel = 680 * (run.time - shot.at);
+        const y = shot.y + Math.sin(shot.angle) * travel;
+        if (y > surface && y < seaFloor) oval(ctx, shot.x + Math.cos(shot.angle) * travel, y, 8, 8, '#9ad8dba3');
+      }
+      if (walls) {
+        if (run.camera.x < 50) {
+          if (lights) game.mouthLight(0, seaBackY, 150);
+          ctx.drawImage(seaWall(0), -130, surface - 95);
+          ctx.drawImage(seaWall(1), -130, surface - 95);
+        }
+        if (run.camera.x + w > seaWidth - 50) ctx.drawImage(seaWall(2), seaWidth - 45, surface - 95);
+      }
+      if (floor && seaFloor - run.camera.y < h + 35) {
+        if (run.floorPaint) run.floorPaint(ctx, run.camera, w, h);
+        else {
+          if (lights) game.mouthLight(seaMouth, seaFloor, 170);
+          ctx.drawImage(seaRock(), 0, seaFloor - 30);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawSea(run, inTransit) {
+      const ctx = game.ctx;
+      ctx.save();
+      ctx.scale(game.view.w / width, game.view.h / height);
+      ctx.beginPath(); ctx.rect(0, 0, width, height); ctx.clip();
+      paintSea(ctx, run);
+      if (!inTransit) {
+        ctx.translate(-run.camera.x, -run.camera.y);
+        const speed = Math.hypot(run.vx, run.vy);
+        paintPose(ctx, { x: run.x, y: run.y, angle: run.angle, facing: run.facing, len: 76 },
+          0.85 + Math.min(0.65, speed / 650), true);
+      }
+      ctx.restore();
+    }
+
+    function draw(room, _dt, inTransit) {
+      if (room.sea) { drawSea(room.sea, inTransit); return; }
+      const run = room.flight;
+      if (!run || room.won) return;
+      const ctx = game.ctx;
+      const pose = run.pose;
+      const paintFreeFish = !inTransit && pose?.alpha && (run.phase !== 'intro' || run.phaseTime < landingTime);
+      ctx.save();
+      ctx.scale(game.view.w / width, game.view.h / height);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, width, height);
+      ctx.clip();
+      landscape(ctx, run);
+      ctx.save();
+      ctx.translate(-run.camera.x, -run.camera.y);
+      for (const ship of run.ships) {
+        if (shipInView(run, ship) || ship.detached) drawShip(ctx, run, ship);
+      }
+      for (const ship of run.ships) {
+        const fall = ship.fall;
+        if (fall && fall.y < surface) {
+          pilot(ctx, ship.pilot, fall.x, fall.y, ship.scale * 0.83, run.time, fall.facing, fall.angle);
+        }
+      }
+      for (const shot of run.shots) drawShot(ctx, shot);
+      for (const blast of run.blasts) drawBlast(ctx, blast, run.time);
+      if (paintFreeFish && pose.y < surface) paintPose(ctx, pose);
+      ctx.restore();
+      ocean(ctx, run);
+      drawSplash(ctx, run);
+      if (run.phase === 'intro') {
+        const roomWater = 1 - smooth(clamp((run.phaseTime - swimTime) / 0.24, 0, 1));
+        if (roomWater > 0) {
+          ctx.save();
+          ctx.scale(width / game.view.w, height / game.view.h);
+          game.paintLevelWater(room.i, roomWater);
+          ctx.restore();
+        }
+      }
+      ctx.save();
+      ctx.translate(-run.camera.x, -run.camera.y);
+      if (paintFreeFish && pose.y >= surface) paintPose(ctx, pose);
+      ctx.restore();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(-run.camera.x, -run.camera.y);
+      if (run.phase === 'intro' && run.camera.x < exitWall(run).clear) {
+        const { tile, tileWidth, left, top } = exitWall(run);
+        ctx.drawImage(tile, left, top, tileWidth, height);
+      }
+      ctx.restore();
+      if (run.phase !== 'intro' && run.phase !== 'dive') dashboard(ctx, run, room.review);
+      ctx.restore();
+    }
+
+    return {
+      setup, revisit, draw, action: seaAction,
+      seaEnvironment: { surface, floor: seaFloor, mouth: seaMouth, width: seaWidth, backY: seaBackY,
+        paint: paintSea, startBreach, advanceBreach },
+      continuous: true, drawsOwnFrame: true,
+      steer: (room, dt, direction) => room.sea ? swimSea(room, dt, direction) : steer(room, dt, direction),
+      tap: (room, x, y) => room.sea ? seaShot(room, x, y) : tap(room, x, y),
+      solids: () => [],
+      ahead: () => [() => exitWall({})],
+      deferPaintNear: room => !room.won,
+      reviewSounds: {
+        cannon: room => game.sound()?.cannon?.(room.balance.airship.player_damage),
+        shipHit: () => game.sound()?.shipHit?.(),
+        glassPing: () => game.sound()?.tap(0.8)
+      },
+      holds: room => !room.won || !!room.sea,
+      keepFrame: room => !!room.sea,
+      strokeRate: room => room.sea ? Aquarium.strokeRate(Math.hypot(room.sea.vx, room.sea.vy)) : undefined,
+      transitionFishLength: room => room.sea ? 76 * game.view.w / width : undefined,
+      crosshair: room => !!room.sea || room.flight?.phase === 'fight',
+      drawCursor: game.drawAimCursor,
+      showBubbles: room => room.sea ? room.sea.y > surface : (room.flight?.pose?.y ?? -Infinity) > surface,
+      fishEffect: room => ({ alpha: !room.sea && (room.won || !room.flight?.pose) ? 1 : 0 }),
+      hideGoal: room => !!room.sea || room.flight?.phase === 'intro',
+      showDeath: room => room.flight?.phase === 'failed'
+    };
+  });
 })();
 
 /* src/assets/game/2-mechanics/apoc-express.js */
@@ -3344,13 +5399,9 @@
     const greenFlash = run => { run.equipFlashUntil = game.clock + 0.45; };
     const debrisWidth = 74;
     const maxStroke = Aquarium.strokeRate(Infinity) * 1.1;
-    const difficulty = ['Easy', 'Medium', 'Hard'];
     const modes = ['Reach the Sea', 'Infinite Stream'];
-    const enemies = [
-      { hp: 10, radius: 17 * pufferScale },
-      { hp: 5, radius: 18 },
-      { hp: 40, radius: 25 }
-    ];
+    const enemyRadii = [17 * pufferScale, 18, 25];
+    const enemyHealth = tuning => [tuning.puffer_health, tuning.jelly_health, tuning.swordfish_health];
     const upgradeIcons = {
       power: new Path2D('M 5 0 A 5 5 0 1 1 -5 0 A 5 5 0 1 1 5 0 Z'),
       water: new Path2D('M -2 -7 H 2 V -2 H 7 V 2 H 2 V 7 H -2 V 2 H -7 V -2 H -2 Z'),
@@ -3358,25 +5409,33 @@
       scales: new Path2D('M 0 -8 L 7 -4 V 4 L 0 8 L -7 4 V -4 Z'),
       flipper: new Path2D('M -8 -6 H -4 L 1 0 L -4 6 H -8 L -3 0 Z M -1 -6 H 3 L 8 0 L 3 6 H -1 L 4 0 Z')
     };
-    const upgrades = [
-      { name: 'Power Bubbles', icon: 'power', note: '+2 bubble damage', apply: r => { r.power += 2; r.powerBubbles = true; } },
-      { name: 'Fresh Water', icon: 'water', note: '+15 max HP and heal 25', apply: r => {
+    const percent = value => Math.round(value * 100) + '%';
+    const upgradesFor = tuning => [
+      { name: 'Power Bubbles', icon: 'power', note: `+${tuning.power_bonus} bubble damage`, apply: r => {
+        r.power += tuning.power_bonus;
+        r.powerBubbles = true;
+      } },
+      { name: 'Fresh Water', icon: 'water', note: `+${tuning.fresh_water_health} max HP and heal ${tuning.fresh_water_heal} HP`, apply: r => {
         r.freshWater = true;
         greenFlash(r);
-        r.maxHp += 15;
-        r.hp = Math.min(r.maxHp, r.hp + 25);
+        r.maxHp += tuning.fresh_water_health;
+        r.hp = Math.min(r.maxHp, r.hp + tuning.fresh_water_heal);
       } },
-      { name: 'Boiling Blaster', icon: 'bubbles', note: '40% faster shots', apply: r => { r.interval *= 0.6; r.boilingBlaster = true; } },
-      { name: 'Reinforced Scales', icon: 'scales', note: '30% less damage and heal 15', apply: r => {
+      { name: 'Boiling Blaster', icon: 'bubbles', note: `${percent(1 - tuning.blaster_interval)} increased rate of fire`, apply: r => {
+        r.interval *= tuning.blaster_interval;
+        r.boilingBlaster = true;
+      } },
+      { name: 'Reinforced Scales', icon: 'scales', note: `Take ${percent(1 - tuning.scales_damage)} less damage and heal ${tuning.scales_heal} HP`, apply: r => {
         r.reinforcedScales = true;
         greenFlash(r);
-        r.armor *= 0.7;
-        r.hp = Math.min(r.maxHp, r.hp + 15);
+        r.armor *= tuning.scales_damage;
+        r.hp = Math.min(r.maxHp, r.hp + tuning.scales_heal);
       } },
-      { name: 'Hyper Flipper', icon: 'flipper', note: '+20% swim and current speed', apply: r => { r.hyperFlipper = true; } }
+      { name: 'Hyper Flipper', icon: 'flipper', note: `+${percent(tuning.flipper_speed - 1)} swim speed`,
+        apply: r => { r.hyperFlipper = true; } }
     ];
 
-    function upgradeOffers() {
+    function upgradeOffers(upgrades) {
       const shuffled = [...upgrades];
       for (let i = shuffled.length - 1; i > 0; i--) {
         const j = Math.floor(rand(0, i + 1));
@@ -3385,8 +5444,8 @@
       return [shuffled.slice(0, 2), shuffled.slice(2, 4)];
     }
 
-    const currentSpeed = run => run.hyperFlipper ? 1.2 : 1;
-    const stageDuration = run => run.durations[run.stage] * (run.hyperFlipper ? 0.8 : 1);
+    const currentSpeed = run => run.hyperFlipper ? run.tuning.flipper_speed : 1;
+    const stageDuration = run => run.durations[run.stage] * run.tuning.stage_time * (run.hyperFlipper ? run.tuning.flipper_stage_time : 1);
 
     const resultsFor = room => room.review ? room : game.kept;
 
@@ -3394,11 +5453,13 @@
       const results = resultsFor(room);
       delete results.apocSummary;
       delete results.apocCollapsed;
+      const tuning = room.balance.stream;
+      const upgrades = upgradesFor(tuning);
       room.stream = {
         phase: room.review && !room.reviewScenario ? 'workshop' : 'choice',
-        difficulty: 0, mode: 0, stage: 0, durations: sub.stage_seconds,
-        elapsed: 0, kills: 0, damage: 0, done: 0, hp: 50, maxHp: 50, power: 3,
-        interval: 0.23, armor: 1, counter: 0, offers: upgradeOffers(), invulnerable: !!room.reviewInvulnerable
+        tuning, mode: 0, stage: 0, durations: sub.stage_seconds,
+        elapsed: 0, kills: 0, damage: 0, done: 0, hp: tuning.health, maxHp: tuning.health, power: tuning.bubble_damage,
+        interval: tuning.bubble_interval, armor: 1, counter: 0, upgrades, offers: upgradeOffers(upgrades), invulnerable: !!room.reviewInvulnerable
       };
       if (room.stream.phase === 'workshop') room.stream.equipped = new Set();
       if (room.reviewScenario > 0 && room.reviewScenario < sub.stage_seconds.length * 2) {
@@ -3406,7 +5467,6 @@
         const choice = room.reviewScenario - 1;
         const upgrade = choice >= run.durations.length;
         run.stage = upgrade ? choice - run.durations.length : choice;
-        run.difficulty = 2;
         startStream(run);
         if (upgrade) run.phase = 'upgrade';
       }
@@ -3415,10 +5475,10 @@
     // The panels are triggers, so swimming through one never stops Fish.
     function panels(run) {
       const { w, h } = game.view;
-      const choice = run.phase === 'choice';
-      if (!choice && run.phase !== 'upgrade' && run.phase !== 'ready' && run.phase !== 'workshop') return [];
-      const size = Math.round(choice ? Math.min(w * 0.28, h * 0.18) : Math.min(w * 0.36, h * 0.36, 310));
+      if (run.phase !== 'upgrade' && run.phase !== 'ready' && run.phase !== 'workshop') return [];
+      const size = Math.round(Math.min(w * 0.36, h * 0.36, 310));
       if (run.phase === 'workshop') {
+        const upgrades = run.upgrades;
         const available = w - game.border() * 2;
         const columns = available >= size * 5 + 32 ? 5 : available >= size * 3 + 20 ? 3 : 2;
         const rows = Math.ceil(upgrades.length / columns);
@@ -3434,22 +5494,19 @@
           };
         });
       }
-      const options = choice ? difficulty.map(name => ({ name })) : run.offers[run.stage] || [];
+      const options = run.offers[run.stage] || [];
       return options.map((option, i) => ({
         ...option, i, w: size, h: size,
-        x: w * (choice ? 0.42 : 0.27 + i * 0.46),
-        y: h * (choice ? 0.32 + i * 0.245 : 0.63),
-        roughness: choice ? [2, 9, 19][i] : 9,
-        selected: (choice ? run.difficulty : run.selected) === i
+        x: w * (0.27 + i * 0.46),
+        y: h * 0.63,
+        roughness: 9,
+        selected: run.selected === i
       }));
     }
 
     function select(room, panel) {
       const run = room.stream;
-      if (run.phase === 'choice') {
-        if (run.difficulty === panel.i) return;
-        run.difficulty = panel.i;
-      } else if (run.phase === 'workshop') {
+      if (run.phase === 'workshop') {
         if (run.equipped.has(panel.i)) return;
         panel.apply(run);
         run.equipped.add(panel.i);
@@ -3467,6 +5524,7 @@
     const finalStage = run => run.stage + 1 === run.durations.length;
 
     const choiceGap = () => Math.min(game.gapH(), game.view.h * 0.24);
+    const choiceLabelWidth = w => Math.min(w * 0.62, 320);
 
     function openings(run) {
       const { h } = game.view;
@@ -3495,22 +5553,38 @@
       return spans;
     }
 
+    function choiceOutlines(room) {
+      const { w, h } = game.view;
+      const b = game.border(), top = game.borderTop(), gap = game.gapH() / 2;
+      const [upper, middle, lower] = wallSpans(room);
+      const walls = [
+        [[-90, -90], [w + 90, -90], [w + 90, upper.b], [w - b, upper.b],
+          [w - b, top], [b, top], [b, h / 2 - gap], [-90, h / 2 - gap]],
+        [[w - b, middle.t], [w + 90, middle.t], [w + 90, middle.b], [w - b, middle.b]],
+        [[-90, h / 2 + gap], [b, h / 2 + gap], [b, h - b], [w - b, h - b],
+          [w - b, lower.t], [w + 90, lower.t], [w + 90, h + 90], [-90, h + 90]]
+      ];
+      return walls.map(pts => ({
+        pts,
+        rough: pts.map(([x, y], i) => {
+          const [nx, ny] = pts[(i + 1) % pts.length];
+          return !(x === nx && (x < 0 || x > w)) && !(y === ny && (y < 0 || y > h));
+        })
+      }));
+    }
+
     function rock(room) {
       const phase = room.stream?.phase;
       if (!phase || room.won || phase === 'workshop') return null;
-      const showWall = ['choice', 'upgrade', 'ready', 'escape', 'ending'].includes(phase);
+      const showWall = ['upgrade', 'ready', 'escape', 'ending'].includes(phase);
       const open = room.gone.right || (phase === 'ending' && finalStage(room.stream));
-      const { h } = game.view;
-      const gap = game.gapH() / 2;
+      if (phase === 'choice') return { key: 'apoc-wall:choice', outlines: () => choiceOutlines(room) };
       return {
-        key: 'apoc-wall:' + (phase === 'choice' ? 'choice' : showWall ? (open ? 'exit' : 'solid') : 'open'),
+        key: 'apoc-wall:' + (showWall ? (open ? 'exit' : 'solid') : 'open'),
         outlines: () => {
           if (!showWall) return [];
+          const { h } = game.view;
           const spans = wallSpans(room);
-          if (phase === 'choice') {
-            spans.push({ l: -90, r: game.border(), t: -90, b: h / 2 - gap },
-              { l: -90, r: game.border(), t: h / 2 + gap, b: h + 90 });
-          }
           return spans.map(({ l, t, r, b }) => ({
             pts: [[l, t], [r, t], [r, b], [l, b]], rough: [t >= 0, l < 0, b <= h, l >= 0]
           }));
@@ -3533,7 +5607,8 @@
         stream(room.stream);
         return;
       }
-      if (room.stream?.phase !== 'choice') return;
+      const phase = room.stream?.phase;
+      if (phase !== 'choice' && !(phase === 'escape' && room.opened.right)) return;
       for (const hole of openings(room.stream)) {
         game.mouthLight(game.view.w, hole.y, hole.width * 1.55);
       }
@@ -3547,7 +5622,7 @@
 
     function aimExit(room, x, y) {
       const { w } = game.view;
-      if (x < w - game.border() - Math.min(w * 0.32, 180) - 8) return null;
+      if (x < w - game.border() - choiceLabelWidth(w) - 8) return null;
       const hole = exitHole(room, y);
       return hole && [w + game.fullLen(), hole.y];
     }
@@ -3609,24 +5684,27 @@
 
     function damage(run, amount, grace = 0.5) {
       if (run.invulnerable || (grace && run.immunity > 0)) return false;
-      const hit = Math.min(run.hp, amount * run.armor);
+      const hit = Math.min(run.hp, amount * run.armor * run.tuning.enemy_damage);
       run.hp -= hit;
       run.damage += hit;
+      if (hit > 0 && run.elapsed >= (run.nextImpactSound ?? 0)) {
+        game.sound()?.thump?.(0.85);
+        run.nextImpactSound = run.elapsed + 0.24;
+      }
       run.immunity = Math.max(run.immunity, grace);
       run.hitFlash = Math.max(run.hitFlash || 0, 0.12);
       return true;
     }
 
-    const difficultyMultiplier = index => 1 + index * 0.5;
-
     function wave(run) {
       const { scale, left } = arena();
       const right = (game.view.w - left) / scale;
       const tier = run.practice ? 2 : run.mode ? Math.min(2, Math.floor(run.elapsed / 24)) : run.stage;
-      const count = Math.min(5, 1 + tier + run.difficulty + (run.mode ? Math.floor(run.elapsed / 80) : 0));
-      for (let i = 0; i < count && run.enemies.length < 16; i++) {
+      const health = enemyHealth(run.tuning);
+      const count = Math.min(run.tuning.max_wave_size, 1 + tier + run.tuning.extra_enemies + (run.mode ? Math.floor(run.elapsed / 80) : 0));
+      for (let i = 0; i < count && run.enemies.length < run.tuning.max_enemies; i++) {
         const type = (run.wave + i) % (tier + 1);
-        const maxHp = enemies[type].hp * difficultyMultiplier(run.difficulty);
+        const maxHp = health[type] * run.tuning.enemy_health;
         run.enemies.push({
           type, x: right + 125 + i * 54, entering: true, y: rand(120, 480), hp: maxHp, maxHp,
           age: 0, angle: Math.PI, seed: rand(0, Math.PI * 2), attack: rand(2.1, 3.2), charge: 0, hit: false
@@ -3634,7 +5712,7 @@
       }
       run.wave++;
       const pressure = run.mode ? Math.min(2.5, run.elapsed / 38) : run.stage * 0.65;
-      run.waveAt += Math.max(2.2, 6.3 - pressure - run.difficulty * 0.65);
+      run.waveAt += Math.max(2.2, run.tuning.wave_interval - pressure);
     }
 
     function moveEnemy(run, e, dt) {
@@ -3646,7 +5724,7 @@
       }
       const dx = run.x - e.x, dy = run.y - e.y;
       const range = Math.hypot(dx, dy) || 1;
-      const speed = 1 + run.difficulty * 0.13 + (run.mode ? Math.min(0.65, run.elapsed / 200) : 0);
+      const speed = run.tuning.enemy_speed + (run.mode ? Math.min(0.65, run.elapsed / 200) : 0);
       if (e.entering) {
         const entrySpeed = e.type === 2 ? 205 : 160;
         e.x = Math.max(850, e.x - entrySpeed * speed * dt);
@@ -3657,14 +5735,14 @@
       if (e.type === 1) {
         e.x += dx / range * 48 * speed * dt;
         e.y += (dy / range * 48 * speed + Math.sin(e.age * 4) * 11) * dt;
-        if (range < 37) damage(run, dt, 0);
+        if (range < 37) damage(run, dt * run.tuning.jelly_damage_per_second, 0);
         return;
       }
       if (e.type === 2 && e.charge > 0) {
         e.charge -= dt;
         e.x += e.vx * dt;
         e.y += e.vy * dt;
-        if (range < 38 && !e.hit) e.hit = damage(run, 15);
+        if (range < 38 && !e.hit) e.hit = damage(run, run.tuning.swordfish_damage);
         if (e.charge <= 0) e.returning = true;
         return;
       }
@@ -3705,7 +5783,7 @@
           e.y = clamp(e.y - dy / range * repel, 55, 545);
         }
         if (e.age < e.attack || e.x > 830) return;
-        const count = 8 + run.difficulty * 2;
+        const count = 8 + run.tuning.extra_enemies * 2;
         const aim = Math.atan2(dy, dx);
         for (let i = 0; i < count; i++) {
           const angle = aim + i * Math.PI * 2 / count;
@@ -3720,7 +5798,7 @@
         shot.x += shot.vx * dt;
         shot.y += shot.vy * dt;
         const target = run.enemies.find(e => e.hp > 0 &&
-          Math.hypot(e.x - shot.x, e.y - shot.y) < enemies[e.type].radius + 9);
+          Math.hypot(e.x - shot.x, e.y - shot.y) < enemyRadii[e.type] + 9);
         if (!target) continue;
         const dealt = Math.min(target.hp, run.power);
         target.hp -= dealt;
@@ -3734,7 +5812,7 @@
         spine.x += spine.vx * dt;
         spine.y += spine.vy * dt;
         if (Math.hypot(spine.x - run.x, spine.y - run.y) < 23) {
-          damage(run, 3);
+          damage(run, run.tuning.spine_damage);
           spine.spent = true;
         }
       }
@@ -3757,7 +5835,7 @@
         run.sharkSurge = Math.max(0, Math.min(157 - run.shark, run.sharkSurge + 33));
         run.retreat = 1;
         run.flip = 0.65;
-        damage(run, 8);
+        damage(run, run.tuning.debris_damage);
       }
       const { left, scale } = arena();
       const rightEdge = left + (debris.x + debrisWidth / 2 + game.platePad) * scale;
@@ -3774,13 +5852,13 @@
       run.immunity = Math.max(0, run.immunity - dt);
       run.hitFlash = Math.max(0, (run.hitFlash || 0) - dt);
       const offset = run.y - 300;
-      run.y = clamp(run.y + (dy * 270 - offset * 1.15) * dt, 87, 511);
+      run.y = clamp(run.y + (dy * 270 * run.tuning.player_speed - offset * 1.15) * dt, 87, 511);
       const outside = Math.pow(clamp(Math.abs(run.y - 300) / 210, 0, 1), 1.6);
       const currentCenter = lerp(streamCenter, 72, outside);
       const stroke = lerp(maxStroke, maxStroke * 0.45, Math.max(outside, dx < 0 ? 0.8 : 0));
       run.stroke = lerp(run.stroke, stroke, 1 - Math.exp(-8 * dt));
       if (dx < 0) {
-        run.x = Math.max(128, run.x + (dx * 195 - outside * 90) * dt);
+        run.x = Math.max(128, run.x + (dx * 195 * run.tuning.player_speed - outside * 90) * dt);
         run.shark = Math.min(157, run.shark + 27 * dt);
         run.retreat = 3;
       } else {
@@ -3821,7 +5899,7 @@
     function complete(room, title) {
       const run = room.stream;
       resultsFor(room).apocSummary = {
-        title, difficulty: run.difficulty, elapsed: run.elapsed,
+        title, multiplier: run.tuning.score_multiplier, elapsed: run.elapsed,
         kills: run.kills, damage: run.damage, done: run.done
       };
       run.phase = 'complete';
@@ -3910,7 +5988,7 @@
       if (run.phase !== 'stream' || run.elapsed < run.shotAt) return;
       const fish = game.fish;
       const angle = Math.atan2(y - fish.y, x - fish.x);
-      run.shots.push({ x: run.x, y: run.y, vx: Math.cos(angle) * 590, vy: Math.sin(angle) * 590 });
+      run.shots.push({ x: run.x, y: run.y, vx: Math.cos(angle) * run.tuning.bubble_speed, vy: Math.sin(angle) * run.tuning.bubble_speed });
       run.shotAt = run.elapsed + run.interval;
       shotSound(run);
     }
@@ -3929,6 +6007,44 @@
       game.ctx.drawImage(game.plate(w, h, seed, roughness), x - w / 2 - pad, y - h / 2 - pad, w + pad * 2, h + pad * 2);
     }
 
+    const panelNotes = new Map();
+    function drawPanelNote(p) {
+      const ctx = game.ctx;
+      const width = p.w * 0.78;
+      const height = p.h * 0.28;
+      const key = `${width}:${height}:${p.note}`;
+      let layout = panelNotes.get(key);
+      if (!layout) {
+        let size = clamp(p.h * 0.075, 10, 18);
+        const words = p.note.split(' ');
+        let lines;
+        for (;;) {
+          ctx.font = `700 ${size}px Archivo, sans-serif`;
+          lines = [];
+          let line = words[0];
+          for (const word of words.slice(1)) {
+            const next = line + ' ' + word;
+            if (ctx.measureText(next).width <= width) line = next;
+            else {
+              lines.push(line);
+              line = word;
+            }
+          }
+          lines.push(line);
+          if (lines.length * size * 1.12 <= height || size <= 8) break;
+          size = Math.max(8, size - 1);
+        }
+        if (panelNotes.size >= 64) panelNotes.clear();
+        layout = { lines, size };
+        panelNotes.set(key, layout);
+      }
+      const step = Math.min(layout.size * 1.12, height / layout.lines.length);
+      layout.lines.forEach((line, i) => {
+        const y = p.y + p.h * 0.31 + (i - (layout.lines.length - 1) / 2) * step;
+        label(line, p.x, y, layout.size, '#d1e8e1', width);
+      });
+    }
+
     function panel(p, seed) {
       const ctx = game.ctx;
       ctx.save();
@@ -3943,10 +6059,6 @@
       stone(p.x, p.y, p.w, p.h, seed, p.roughness);
       ctx.restore();
       const color = p.selected ? '#ffbc74' : '#fff4dd';
-      if (!p.icon) {
-        label(p.name, p.x, p.y, clamp(p.h * 0.24, 16, 32), color, p.w - 14);
-        return;
-      }
       label(p.name, p.x, p.y - p.h * 0.3, clamp(p.h * 0.11, 15, 29), color, p.w - 20);
       oval(p.x, p.y, p.w * 0.17, p.w * 0.17, '#203f46');
       ctx.save();
@@ -3955,7 +6067,7 @@
       ctx.fillStyle = '#a9e8de';
       ctx.fill(upgradeIcons[p.icon]);
       ctx.restore();
-      label(p.note, p.x, p.y + p.h * 0.30, clamp(p.h * 0.09, 12, 19), '#d1e8e1', p.w - 20);
+      drawPanelNote(p);
     }
 
     function crumble(p, seed, age) {
@@ -4031,7 +6143,7 @@
       return shade;
     }
 
-    function angryEye(x, y, facing) {
+    function angryEye(x, y, facing, sad = false) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(x, y);
@@ -4040,22 +6152,38 @@
       glow.addColorStop(0, '#ff635d60');
       glow.addColorStop(1, '#ff635d00');
       oval(0, 0, 8, 8, glow);
-      curvedShape('M -4.8 -3.2 Q -0.5 -2.6 4.8 0.5 Q 1 3.8 -2.6 2.2 Q -5 1 -4.8 -3.2 Z', '#ff8277');
+      curvedShape(sad
+        ? 'M -5 0.5 Q -0.5 -2.6 4.8 -3.1 Q 4.5 0.5 2 2.2 Q -1.6 3.2 -5 0.5 Z'
+        : 'M -4.8 -3.2 Q -0.5 -2.6 4.8 0.5 Q 1 3.8 -2.6 2.2 Q -5 1 -4.8 -3.2 Z', '#ff8277');
       ctx.restore();
     }
 
-    function shark(x, y, scale, phase, angle = 0, gape = 0.2) {
+    const fallenEye = new Path2D('M -5 -5 L 0 -1.8 L 5 -5 L 1.8 0 L 5 5 L 0 1.8 L -5 5 L -1.8 0 Z');
+
+    function paintFallenEye(ctx, x, y, scale, color) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = color;
+      ctx.fill(fallenEye);
+      ctx.restore();
+    }
+
+    function shark(x, y, scale, phase, angle = 0, gape = 0.2, bend = 0, bank = 0, tailStretch = 1, dead = false) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
       ctx.translate(52 * scale, 3 * scale);
-      ctx.scale(scale * 2, scale * 2);
+      ctx.scale(scale * 2, scale * 2 * (1 - Math.abs(bank) * 0.45));
       ctx.transform(1, Math.sin(phase - 0.6) * 0.058, 0, 1, 0, 0);
       ctx.translate(-52, -3);
 
-      const tail = Math.sin(phase) * 8;
-      curvedShape('M -30 -6 Q -21 -19 -18 -32 Q -7 -30 1 -10 Z', '#345965');
+      const tail = Math.sin(phase) * 8 + bend * 22;
+      const shoulder = bend * 6;
+      const tailX = x => -47 + (x + 47) * tailStretch;
+      curvedShape(`M -30 ${-6 + shoulder} Q -21 ${-19 + shoulder}
+        -18 ${-32 + shoulder} Q -7 -30 1 -10 Z`, '#345965');
       const opening = clamp(gape, 0, 1);
       const jaw = 8 + opening * 10;
       const hinge = [27, 8];
@@ -4083,33 +6211,46 @@
       ctx.clip(mouth);
       curvedShape(`M ${upper.end} Q ${upper.handle} ${hinge} Q ${lower.handle} ${lower.end}
         Q ${recess} ${upper.end} Z`, '#172d34');
-      ctx.restore();
 
-      const lipAt = t => lipSection(upperControl, snout, 1 - t).end;
-      const toothSize = lerp(0.45, 1, opening);
-      for (const [t, width, height] of [[0.2, 0.08, 3.4], [0.42, 0.1, 3.8], [0.66, 0.09, 3]]) {
-        const [leftX, leftY] = lipAt(t + width * toothSize);
-        const [rightX, rightY] = lipAt(t - width * toothSize);
-        const [tipX, tipY] = lipAt(t - width * toothSize * 0.32);
-        path([[leftX, leftY - 0.85], [rightX, rightY - 0.85],
-          [tipX, tipY + height * toothSize]], '#fff2cf');
+      function teeth(control, tip, positions, size, direction) {
+        const lipAt = t => lipSection(control, tip, 1 - t).end;
+        for (const [t, width, height] of positions) {
+          const [leftX, leftY] = lipAt(t + width);
+          const [rightX, rightY] = lipAt(t - width);
+          const [tipX, tipY] = lipAt(t - width * 0.32);
+          path([[leftX, leftY - direction * 0.85], [rightX, rightY - direction * 0.85],
+            [tipX, tipY + direction * height * size]], '#fff2cf');
+        }
       }
+
+      teeth(upperControl, snout, [
+        [0.12, 0.052, 3.2], [0.255, 0.058, 3.7], [0.39, 0.06, 4.2],
+        [0.53, 0.058, 3.8], [0.67, 0.055, 3.3], [0.80, 0.05, 2.6]
+      ], lerp(0.45, 1, opening), 1);
+      if (opening > 0.2) {
+        teeth(lowerControl, jawTip, [
+          [0.15, 0.06, 2.8], [0.31, 0.063, 3.1], [0.47, 0.064, 3.2],
+          [0.63, 0.06, 2.8], [0.78, 0.054, 2.3]
+        ], clamp((opening - 0.2) / 0.45, 0, 1), -1);
+      }
+      ctx.restore();
 
       // One silhouette carries the swim stroke from the rear body into the tail.
       curvedShape(`M 52 3 ${upperLip} ${innerJaw} ${lowerJaw}
-        C -42 ${7 + tail * 0.32} -47 ${5 + tail * 0.54} -53 ${8 + tail * 0.72}
-        Q -60 ${18 + tail} -70 ${22 + tail}
-        Q -64 ${8 + tail} -64 ${tail}
-        Q -65 ${-13 + tail} -75 ${-28 + tail}
-        Q -62 ${-23 + tail} -54 ${-7 + tail * 0.72}
-        C -46 ${-1 + tail * 0.54} -31 ${-10 + tail * 0.15} -11 -13
+        C -42 ${7 + tail * 0.32} -47 ${5 + tail * 0.54} ${tailX(-53)} ${8 + tail * 0.72}
+        Q ${tailX(-60)} ${18 + tail} ${tailX(-70)} ${22 + tail}
+        Q ${tailX(-64)} ${8 + tail} ${tailX(-64)} ${tail}
+        Q ${tailX(-65)} ${-13 + tail} ${tailX(-75)} ${-28 + tail}
+        Q ${tailX(-62)} ${-23 + tail} ${tailX(-54)} ${-7 + tail * 0.72}
+        C ${tailX(-46)} ${-1 + tail * 0.54} -31 ${-10 + tail * 0.15} -11 -13
         C 8 -17 26 -9 40 -5 Q 49 -2 52 3 Z`, sharkBodyColor);
       curvedShape(`M -31 ${11 + tail * 0.15} Q -8 13 15 ${12 + opening * 5}
         Q 39 ${jaw + 4} 46 ${jaw} ${lowerJaw} Z`, '#a9d1cf');
       curvedShape('M 5 7 Q -4 19 -21 30 Q -16 18 -12 11 Q -8 6 5 7 Z', '#365e69');
       curvedShape('M -13 10 Q -5 7 1 8 Q -8 14 -15 17 Z', '#608590');
 
-      ctx.strokeStyle = '#2a4b56';
+      const gillColor = '#2a4b56';
+      ctx.strokeStyle = gillColor;
       ctx.lineWidth = 0.85;
       for (let i = 0; i < 3; i++) {
         const gx = 16 + i * 3;
@@ -4118,7 +6259,9 @@
         ctx.quadraticCurveTo(gx - 2.5, 4, gx - 0.5, 8);
         ctx.stroke();
       }
-      angryEye(32, -1, 1);
+      if (dead) {
+        paintFallenEye(ctx, 32, -1, 1, gillColor);
+      } else angryEye(32, -1, 1);
       ctx.restore();
     }
 
@@ -4130,7 +6273,7 @@
       ctx.scale(-2 * (e.facing ?? -1), 2);
 
       const stroke = e.stroke ?? e.seed;
-      const tail = Math.sin(stroke) * 4;
+      const tail = Math.sin(stroke) * 4 + (e.bend ?? 0) * 20;
       curvedShape('M -5 -7 Q 0 -20 11 -25 Q 10 -16 17 -7 Z', '#29697e');
       curvedShape(`M -47 1 L -23 -3 C -16 -10 -9 -12 2 -11
         C 16 -10 28 ${-3 + tail * 0.18} 38 ${-4 + tail * 0.72}
@@ -4142,11 +6285,13 @@
         C -12 12 -19 6 -24 3 L -47 2 Z`, '#55a7c0');
       curvedShape(`M -23 2 Q -5 8 9 7 Q 26 ${4 + tail * 0.15} 35 ${2 + tail * 0.6} Q 20 10 4 11 Q -11 12 -23 2 Z`, '#bfdcd7');
       curvedShape('M -4 4 Q 3 4 7 6 Q 12 11 19 17 Q 9 16 1 11 Q -2 8 -4 4 Z', '#377d91');
-      angryEye(-15, -2, -1);
+      if (e.dead) {
+        paintFallenEye(ctx, -15, -2, 1, '#2a4b56');
+      } else angryEye(-15, -2, -1, e.sad);
       ctx.restore();
     }
 
-    function paintEnemy(e, inflate = 1) {
+    function paintEnemy(e, inflate = 1, showHealth = true) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(e.x, e.y);
@@ -4187,14 +6332,19 @@
         curvedShape('M -20 0 C -20 -20 20 -20 20 0 Q 15 8 9 4 Q 4 9 0 5 Q -5 9 -10 4 Q -16 8 -20 0 Z',
           bodyShade(-15, 7, [[0, '#7c77d5'], [0.6, '#ad70c9'], [1, '#ea90ca']]));
         curvedShape('M -15 -5 Q -9 -15 5 -11 Q -8 -10 -12 -4 Z', '#e3b9f7');
-        angryEye(-6, -2, 1);
-        angryEye(6, -2, -1);
+        if (e.dead) {
+          paintFallenEye(ctx, -6, -2, 0.85, '#422c59');
+          paintFallenEye(ctx, 6, -2, 0.85, '#422c59');
+        } else {
+          angryEye(-6, -2, 1);
+          angryEye(6, -2, -1);
+        }
         ctx.restore();
       } else {
         drawSwordfish(e);
         if (e.charge <= 0 && !e.returning && e.attack - e.age < 0.55) oval(0, -67, 4, 4, '#ff985e');
       }
-      health(-20, e.type === 2 ? -58 : -29, 40, 4, e.hp / e.maxHp);
+      if (showHealth) health(-20, e.type === 2 ? -58 : -29, 40, 4, e.hp / e.maxHp);
       ctx.restore();
     }
 
@@ -4283,6 +6433,36 @@
     const sharkReach = () => Math.min(fishBodyLength, game.fullLen() / arena().scale);
     const sharksBiting = run => run?.phase === 'stream' && sharkGap(run) < sharkReach();
 
+    function frenzyPose(time, index, scale) {
+      // The near side of each loop crosses Fish. The return side clears him
+      // so the shark has room to turn and line up its next bite.
+      const beat = (time - 0.42 - index * 0.12) / (0.92 + index * 0.10);
+      const turns = Math.floor(beat + 0.5);
+      const phase = (beat - turns) * Math.PI * 2;
+      const sin = Math.sin(phase), cos = Math.cos(phase);
+      const axis = (index - 1) * 0.45;
+      const reach = 124 + index * 14;
+      const turnSide = index === 2 ? 1 : -1;
+      const returnDepth = 76 + index * 8;
+      const along = reach * sin;
+      const across = turnSide * returnDepth * (1 - cos);
+      const rotations = turns * Math.PI * 2;
+      const angle = axis + turnSide * (rotations + Math.atan2(returnDepth * sin, reach * cos));
+      const turning = Math.abs(sin);
+      const biteDistance = -along - 52 * scale;
+      const chomp = cos > 0
+        ? clamp((90 - biteDistance) / 50, 0, 1) * clamp((biteDistance + 9) / 34, 0, 1)
+        : 0;
+      return {
+        x: Math.cos(axis) * along - Math.sin(axis) * across,
+        y: Math.sin(axis) * along + Math.cos(axis) * across,
+        angle,
+        bend: turnSide * turning * 0.53,
+        bank: turnSide * turning * 0.36,
+        gape: lerp(0.16, 1, chomp)
+      };
+    }
+
     function paintSharks(run, reveal) {
       const sway = Math.sin(run.stageTime * 3) * 16;
       const { scale: arenaScale } = arena();
@@ -4303,12 +6483,12 @@
           return;
         }
         const frenzyTime = run.counter + (run.phase === 'blackout' ? 1.5 : 0);
-        const near = clamp(frenzyTime * 3, 0, 1);
-        const orbit = frenzyTime * (5 + i * 2) + i * Math.PI * 2 / 3;
-        const sx = lerp(x, run.x + Math.cos(orbit) * 48, near);
-        const sy = lerp(y, run.y + Math.sin(orbit) * 40, near);
-        const angle = Math.atan2(run.y - sy, run.x - sx);
-        shark(sx, sy, scale, phase, angle, 0.2 + near * (0.4 + Math.sin(orbit * 4) * 0.4));
+        const approach = clamp(frenzyTime / 0.26, 0, 1);
+        const blend = approach * approach * (3 - 2 * approach);
+        const pose = frenzyPose(frenzyTime, i, scale);
+        shark(lerp(x, run.x + pose.x, blend), lerp(y, run.y + pose.y, blend),
+          scale, phase + blend * frenzyTime * 3, pose.angle * blend,
+          lerp(0.2, pose.gape, blend), pose.bend * blend, pose.bank * blend);
       });
     }
 
@@ -4378,32 +6558,62 @@
       ctx.restore();
     }
 
-    function passingFish(x, y, size, phase, color) {
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.translate(x, y);
-      const drawSize = size * 0.9;
-      ctx.scale(drawSize, drawSize);
-      const tail = Math.sin(phase) * 3;
-      curvedShape(`M -16 0 Q -9 -9 8 -3 L 17 ${-8 + tail}
-        L 15 ${tail} L 17 ${8 + tail} L 8 3 Q -9 9 -16 0 Z`, color);
-      ctx.restore();
+    const passingArt = {
+      distant: { size: 1, blur: 1.3, color: '#16394670' },
+      foreground: { size: 5, blur: 3, color: '#19415284' }
+    };
+    const tailFrames = 17;
+    const atlasColumns = 5;
+
+    function passingAtlas(kind) {
+      const { size, blur, color } = passingArt[kind];
+      const pad = Math.ceil(blur * 3);
+      const w = Math.ceil(36 * size + pad * 2);
+      const h = Math.ceil(24 * size + pad * 2);
+      const dpr = game.view.dpr;
+      const width = w * atlasColumns, height = h * Math.ceil(tailFrames / atlasColumns);
+      const sheet = game.bake('apoc-passing-fish:' + kind, width, height, () => {
+        const source = game.capture(width, height, () => {
+          const ctx = game.ctx;
+          for (let i = 0; i < tailFrames; i++) {
+            const tail = -3 + i * 6 / (tailFrames - 1);
+            ctx.save();
+            ctx.translate((i % atlasColumns + 0.5) * w, (Math.floor(i / atlasColumns) + 0.5) * h);
+            ctx.scale(size * 0.9, size * 0.9);
+            curvedShape(`M -16 0 Q -9 -9 8 -3 L 17 ${-8 + tail}
+              L 15 ${tail} L 17 ${8 + tail} L 8 3 Q -9 9 -16 0 Z`, color);
+            ctx.restore();
+          }
+        });
+        const ctx = game.ctx;
+        ctx.filter = `blur(${blur * dpr}px)`;
+        ctx.drawImage(source, 0, 0, width, height);
+      }, dpr);
+      return { sheet, size, w, h, dpr };
+    }
+
+    function passingFish(atlas, x, y, size, phase) {
+      const index = Math.round((Math.sin(phase) + 1) * (tailFrames - 1) / 2);
+      const { sheet, w, h, dpr } = atlas;
+      const width = w * size / atlas.size, height = h * size / atlas.size;
+      game.ctx.drawImage(sheet, index % atlasColumns * w * dpr, Math.floor(index / atlasColumns) * h * dpr,
+        w * dpr, h * dpr, x - width / 2, y - height / 2, width, height);
     }
 
     function distantFish(run, opacity) {
-      const { w, h, dpr } = game.view;
+      const { w, h } = game.view;
       const { scale } = arena();
       const ctx = game.ctx;
       const drift = run.drift * currentSpeed(run);
       const span = w + 96 * scale;
       ctx.save();
       ctx.globalAlpha *= opacity;
-      ctx.filter = `blur(${1.3 * dpr}px)`;
+      const atlas = passingAtlas('distant');
       for (let i = 0; i < 8; i++) {
         const size = (0.65 + i % 4 * 0.25) * 0.81;
         const travel = (span * i / 8 + drift * 30 * size * scale) % span;
         const y = h * (0.18 + (i * 7 % 11) / 17) + Math.sin(drift + i) * 8 * scale;
-        passingFish(w + 48 * scale - travel, y, scale * size, drift * 4 + i, '#16394670');
+        passingFish(atlas, w + 48 * scale - travel, y, scale * size, drift * 4 + i);
       }
       ctx.restore();
     }
@@ -4411,7 +6621,7 @@
     function foreground(room) {
       const run = room.stream;
       if (run?.phase !== 'stream' || Portfolio.reduceMotion.matches) return;
-      const { w, h, dpr } = game.view;
+      const { w, h } = game.view;
       const { scale } = arena();
       const time = run.stageTime;
       if (time >= run.nextForegroundAt) {
@@ -4429,11 +6639,7 @@
       const speed = 620 * (pass.size / 5) * scale * currentSpeed(run);
       const x = w + 110 * scale - (time - pass.at) * speed;
       if (x < -110 * scale) return;
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.filter = `blur(${3 * dpr}px)`;
-      passingFish(x, h * pass.y, scale * pass.size, time * 12, '#19415284');
-      ctx.restore();
+      passingFish(passingAtlas('foreground'), x, h * pass.y, scale * pass.size, time * 12);
     }
 
     function stream(run) {
@@ -4515,7 +6721,7 @@
       show.hidden = !collapsed;
       if (!stats) return;
       if (retry.hidden === failed) retry.hidden = !failed;
-      const multiplier = difficultyMultiplier(stats.difficulty);
+      const multiplier = stats.multiplier ?? stats.tuning.score_multiplier;
       const total = (stats.elapsed * 5 + stats.kills * 10 + stats.done - stats.damage) * multiplier;
       const values = [
         time(stats.elapsed), stats.kills, Math.round(stats.done), Math.round(stats.damage),
@@ -4536,28 +6742,6 @@
       return room.stream?.phase === 'stream';
     }
 
-    function drawCursor() {
-      const { x, y, inside } = game.aim;
-      if (!inside) return;
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.beginPath();
-      ctx.arc(0, 0, 12, 0, Math.PI * 2);
-      for (let i = 0; i < 4; i++) {
-        ctx.moveTo(6, 0);
-        ctx.lineTo(19, 0);
-        ctx.rotate(Math.PI / 2);
-      }
-      ctx.strokeStyle = '#4a230e';
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = '#ff963e';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
     function draw(room) {
       const run = room.stream;
       if (room.won || run.phase === 'failed' || run.phase === 'ending' || run.stage === run.durations.length) return;
@@ -4567,7 +6751,7 @@
         label(run.phase === 'upgrade' ? 'Dash into an upgrade to equip it' : 'Upgrade equipped',
           w / 2, h * 0.26, 30, '#ffb35c', w * 0.9);
       }
-      if (run.phase === 'workshop') drawWorkshopCreatures();
+      if (run.phase === 'workshop') drawWorkshopCreatures(run);
       panels(run).forEach((p, i) => {
         if (run.phase !== 'ready' || p.selected) panel(p, 64 + i);
         else {
@@ -4576,14 +6760,14 @@
         }
       });
       if (run.phase === 'choice') {
-        const width = Math.min(w * 0.32, 180);
+        const width = choiceLabelWidth(w);
         for (const hole of openings(run)) {
-          label(hole.label + ' →', w - game.border() - width / 2 - 8, hole.y, 17, '#ffcf86', width);
+          label(hole.label + ' →', w - game.border() - width / 2 - 8, hole.y, clamp(w * 0.025, 21, 32), '#ffe09a', width);
         }
       }
     }
 
-    function drawWorkshopCreatures() {
+    function drawWorkshopCreatures(run) {
       const { w, h } = game.view;
       const { scale } = arena();
       const t = game.clock;
@@ -4594,7 +6778,7 @@
       const across = w / scale;
       const y = Math.sin(t * 3) * 6;
       shark(across * 0.20, y, 1.1, t * 16, 0, 0.35 + Math.sin(t * 3) * 0.23);
-      enemies.forEach(({ hp }, type) => paintEnemy({
+      enemyHealth(run.tuning).forEach((hp, type) => paintEnemy({
         type, age: t, attack: t + 2, x: across * (0.45 + type * 0.19),
         y: Math.sin(t * 3 + type) * 9, hp, maxHp: hp,
         angle: Math.PI + Math.sin(t * 3) * 0.08, facing: -1, stroke: t * 15
@@ -4611,15 +6795,32 @@
       run.waveAt = 0;
     }
 
+    function paintCreature(kind, x, y, size, time, gape, bend = 0, tailStretch = 1, sad = false, dead = false) {
+      if (kind === 'shark') {
+        const scale = size * 0.16;
+        const phase = dead ? 0 : time * 12;
+        // The pursuit renderer anchors near the head. Center its silhouette for the cockpit and HUD.
+        const centerY = (5 + 127 * Math.sin(phase - 0.6) * 0.058) * scale;
+        shark(x + 75 * scale, y + centerY, scale, phase, 0, gape ?? 0.25 + Math.sin(time * 4) * 0.15, bend, 0, tailStretch, dead);
+      } else if (kind === 'swordfish') {
+        const ctx = game.ctx;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(size * 0.46, size * 0.46);
+        drawSwordfish({ angle: 0, facing: -1, stroke: dead ? 0 : time * 13, bend, sad, dead });
+        ctx.restore();
+      } else paintEnemy({ x, y, type: kind === 'puffer' ? 0 : 1, age: time, attack: time + 0.8, dead }, size * 0.55, false);
+    }
+
     return {
-      startReviewPractice,
+      paintCreature, startReviewPractice,
       setReviewInvulnerable(room, enabled) {
         if (room.review) room.stream.invulnerable = enabled;
       },
       canReviewPractice: room => room.stream.phase === 'workshop',
       freeFishLength: room => room.stream?.phase === 'workshop' ? fishBodyLength * arena().scale : 0,
       fishScale: room => room.stream?.freshWater ? 1.3 : 1,
-      reviewSounds: { shoot: room => shotSound(room.stream) }, foreground, setup, solids, draw, steer, tap, rock, rockOffset, aimExit, exit, under, plates, crosshair,
+      paintFallenEye, reviewSounds: { shoot: room => shotSound(room.stream) }, foreground, setup, solids, draw, steer, tap, rock, rockOffset, aimExit, exit, under, plates, crosshair,
       wholeLevel: true,
       hintStage: room => room.stream?.stage ?? 0,
       deferPaintNear: room => !room.won,
@@ -4630,14 +6831,12 @@
             const { key, outlines } = rock(room);
             game.rockAhead(key, outlines, i);
           },
-          ...difficulty.map((_, index) => () => {
-            const p = panels(room.stream)[index];
-            game.plate(p.w, p.h, 64 + index, p.roughness);
-          }),
-          () => game.warmPassage(choiceGap(), game.view.h)
+          () => game.warmPassage(choiceGap(), game.view.h),
+          () => passingAtlas('distant'),
+          () => passingAtlas('foreground')
         ];
       },
-      drawCursor, entrySpeed,
+      drawCursor: game.drawAimCursor, entrySpeed,
       hat: room => room.stream?.phase === 'failed' ? 'halo' : 'conductor',
       hideLeftMouth: room => !['choice', 'workshop'].includes(room.stream?.phase),
       goal(room) {
@@ -4672,7 +6871,9 @@
         if (run?.phase === 'entering' || run?.phase === 'escape') return maxStroke * 0.7 * currentSpeed(run);
         if (run?.hyperFlipper) return Aquarium.strokeRate(speed) * currentSpeed(run);
       },
-      inset: () => ({ x: game.border(), y: 0, top: 0 }),
+      inset: room => room.stream?.phase === 'choice'
+        ? { x: game.border(), y: game.border(), top: game.borderTop() }
+        : { x: game.border(), y: 0, top: 0 },
       continuous: true,
       holds: room => active(room.stream) || ['escape', 'failed', 'blackout'].includes(room.stream?.phase),
       hideGoal: room => !room.won && !active(room.stream) && !['choice', 'workshop'].includes(room.stream?.phase),
@@ -4964,6 +7165,1908 @@
   });
 })();
 
+/* src/assets/game/2-mechanics/empty-room.js */
+/* A placeholder that uses the engine's standard water and rock frame. */
+Portfolio.game.mechanic('empty-room', () => ({
+  setup() {},
+  solids: () => [],
+  draw() {}
+}));
+
+/* src/assets/game/2-mechanics/octopus-finale.js */
+/* Level 3.4 opens as an empty chamber, then reveals the world results. */
+Portfolio.game.mechanic('octopus-finale', game => {
+  const panel = document.getElementById('game-octopus-results');
+  const show = document.getElementById('game-octopus-show');
+  const hide = panel.querySelector('button');
+  const cells = panel.querySelectorAll('td');
+  let displayedRoom;
+  hide.addEventListener('click', () => {
+    if (displayedRoom) displayedRoom.resultsCollapsed = true;
+    panel.hidden = true;
+    show.hidden = false;
+    show.focus();
+  });
+  show.addEventListener('click', () => {
+    if (displayedRoom) displayedRoom.resultsCollapsed = false;
+    show.hidden = true;
+    panel.hidden = false;
+    hide.focus();
+  });
+
+  return {
+    setup() {},
+    solids: () => [],
+    arrived(room) { room.resultsAt = game.clock + 0.65; },
+    draw(room, _dt, transit) {
+      if (transit || room.won || game.clock < room.resultsAt) return;
+      game.beatRoom();
+      room.titled = true;
+      game.sound()?.ding?.();
+    },
+    plates(room) {
+      displayedRoom = room;
+      panel.hidden = !room.won || !!room.resultsCollapsed;
+      show.hidden = !room.won || !room.resultsCollapsed;
+      if (panel.hidden) return;
+      const stats = room.octopusStats ?? (room.review ? null : game.kept.octopusStats);
+      const values = game.world3StatValues(stats);
+      values.forEach((value, i) => {
+        if (cells[i].textContent !== String(value)) cells[i].textContent = value;
+      });
+      game.stoneBehind(panel, 17);
+    }
+  };
+});
+
+/* src/assets/game/2-mechanics/octopus.js */
+/* World 3's final encounter. Physics and art share arena coordinates. */
+Portfolio.game.mechanic('octopus', game => {
+  const W = 1100, H = 620, fishLength = 82;
+  const perchDrop = 52, fallenDrop = perchDrop + 24;
+  const boss = { x: 875, y: 263 + perchDrop };
+  const chest = { x: 850, y: 382 };
+  const inkVent = { x: 832, y: 326 };
+  const arenaPalette = [[0, '#071522'], [0.56, '#153344'], [0.74, '#205064'], [1, '#0a1c2a']];
+  const exitX = W - 42, breakTime = 0.7, revealDelay = 1, riseTime = 2;
+  const beamAt = 9, beamTime = 1, slashTime = 0.34;
+  const inkSplashTime = 10;
+  const squashAt = 4.44; // Seconds from the start of stretch-squash.mp3.
+  // Cross the mantle, the lower body and the arms in separate strokes.
+  const slashPaths = [
+    { a: { x: 675, y: 237 }, b: { x: 1037, y: 397 }, streakStart: 0, streakEnd: 1 },
+    { a: { x: 1060, y: 456 }, b: { x: 663, y: 390 }, streakStart: 0, streakEnd: 1 },
+    { a: { x: 808, y: 560 }, b: { x: 665, y: 325 }, streakStart: 0, streakEnd: 1 }
+  ];
+  const vanishTime = 2, emergeTime = 1, sneakLunge = 0.20, sneakCurl = 0.40, sneakFade = 0.42;
+  // Length and heading changes along each relaxed arm: sweep, S-bend, tip curl.
+  const idleArms = [
+    [205, 0.27, -0.44, 1.55],
+    [244, 0.12, -0.44, 1.62],
+    [246, 0.22, -0.51, 1.48],
+    [205, 0.24, -0.49, 1.59],
+    [166, 0.19, 0.49, -1.38],
+    [198, -0.05, 0.54, -1.51],
+    [166, -0.14, 0.49, -1.73],
+    [125, -0.22, 0.39, -1.66]
+  ];
+  const armSamples = 36;
+  const mountLimit = Math.PI / 6;
+  const mounts = [
+    { x: 806, y: 320, radius: 15, normal: 2.84 },
+    { x: 786, y: 325, radius: 18, normal: 2.69 },
+    { x: 807, y: 338, radius: 17, normal: 2.24 },
+    { x: 832, y: 344, radius: 18, normal: 1.93 },
+    { x: 853, y: 343, radius: 18, normal: 1.45 },
+    { x: 870, y: 332, radius: 18, normal: 0.94 },
+    { x: 869, y: 338, radius: 14, normal: 0.80 },
+    { x: 884, y: 319, radius: 13, normal: 0.81 }
+  ];
+  const backArms = [0, 6, 7];
+  const frontArms = [1, 2, 3, 4, 5];
+  const opening = [
+    ['Octopus', 'The Orb is finally complete.'],
+    ['Fish', 'Then I arrived just in time.'],
+    ['Octopus', 'Indeed. Just in time to witness the dawn of a new era.']
+  ];
+  const farewell = [
+    ['Octopus', '*Cough cough* Im…possible…'],
+    ['Octopus', 'How could you, a small Fish, defeat me, a giant Octopus in a big pond, with bigger ideas…'],
+    ['Fish', 'Guess my ideas were even bigger… and so was my blade.'],
+    ['Octopus', "You're a fool Fish! You don't know the Orb's powers! You'll never be able to use its full potential.", true],
+    ['Fish', 'Maybe that was for the best the whole time. No single fish should hold this much power.', true],
+    ['Octopus', 'You will lead the world into ruin! In the end you will see… the Orb was… the key to…'],
+    ['Fish', '…'],
+    ['Fish', 'Requiescat in pace.'],
+    ['Fish', "Now let's see what this Orb is all about…"]
+  ];
+  const lineTime = 4, visionPause = 2, visionFade = 2, returnFade = 0.65;
+  const visionEnd = visionPause + lineTime * farewell.length;
+  const { clamp, lerp, rand } = game;
+  const smooth = t => (t = clamp(t, 0, 1), t * t * (3 - 2 * t));
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const point = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) });
+
+  function segmentDistance(p, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+    return distance(p, point(a, b, t));
+  }
+
+  function setup(room) {
+    const tuning = room.balance.octopus;
+    room.octopus = {
+      phase: room.review ? 'play' : 'arrival', age: 0, time: 0, hp: tuning.player_health, bossHp: tuning.boss_health, tuning,
+      stats: game.world3Stats(room),
+      fish: { x: room.review ? 183 : 35, y: H / 2, vx: 0, vy: 0, facing: 1, angle: 0 },
+      shots: [], ink: [], inkSplashes: [], blood: [], cuts: [], chunks: [], attack: null, pattern: 0,
+      nextAttack: room.review ? 1 : Infinity, nextShot: 0, nextDash: 0, hurtUntil: 0
+    };
+  }
+
+  function phase(run, value) {
+    run.phase = value;
+    run.age = 0;
+    run.dash = null;
+    if (value === 'farewell') {
+      run.blood.length = 0;
+      run.inkSplashes.length = 0;
+    }
+    if (value !== 'play') run.fish.vx = run.fish.vy = 0;
+  }
+
+  const openingDuration = line => clamp(1.6 + line[1].length / 21, 2.2, 7);
+
+  function dialogue(run, lines) {
+    let age = run.age;
+    for (const line of lines) {
+      const duration = openingDuration(line);
+      if (age < duration) return line;
+      age -= duration;
+    }
+    return null;
+  }
+
+  function hurt(run, amount, from) {
+    if (run.time < run.hurtUntil) return;
+    run.stats.damageTaken += Math.min(run.hp, amount);
+    run.hp = Math.max(0, run.hp - amount);
+    run.hurtUntil = run.time + 0.55;
+    const angle = Math.atan2(run.fish.y - from.y, run.fish.x - from.x);
+    run.knock = { angle, until: run.time + 0.23 };
+    direction(run.fish, Math.atan2(-Math.sin(run.fish.angle), -Math.cos(run.fish.angle)));
+    run.dash = null;
+    game.sound()?.thump?.();
+    if (!run.hp) phase(run, 'failed');
+  }
+
+  function damageBoss(run, a, b, amount, radius, slash = false) {
+    if (run.attack?.kind === 'sneak' && run.attack.veil >= vanishTime) return false;
+    const attack = run.attack;
+    const weak = attack?.stuck && weakPoints(attack).find(p => segmentDistance(p, a, b) < radius + 18);
+    if (weak) {
+      weak.spot.hit = true;
+      const heading = Math.atan2(b.y - a.y, b.x - a.x);
+      run.blood.push({ ...weak, at: run.time, drops: Array.from({ length: 36 }, () => {
+        const angle = heading + rand(-1.15, 1.15);
+        const speed = rand(45, 245);
+        return { vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, r: rand(2.5, 8) };
+      }) });
+    }
+    const center = { x: boss.x + bodyOffset(attack), y: boss.y };
+    if (!weak && segmentDistance(center, a, b) > 76 + radius) return false;
+    const damage = Math.min(run.bossHp, game.playerDamage(amount * (weak ? run.tuning.weak_spot_multiplier : 1)));
+    run.bossHp -= damage;
+    run.stats.damageDealt += damage;
+    run.flash = run.time + 0.14;
+    if (slash) game.sound()?.swordSlash?.(0.95);
+    else game.sound()?.combatHit?.(weak ? 0.95 : 0.6);
+    if (!run.bossHp) {
+      run.stats.enemiesKilled++;
+      run.ink = [];
+      run.shots = [];
+      run.attack = null;
+      phase(run, 'warp');
+    }
+    return true;
+  }
+
+  function tap(room, x, y) {
+    const run = room.octopus;
+    if (run.phase !== 'play' || run.time < run.nextShot) return;
+    const fish = run.fish;
+    const angle = Math.atan2(y * H / game.view.h - fish.y, x * W / game.view.w - fish.x);
+    run.nextShot = run.time + run.tuning.bubble_interval;
+    run.shots.push({ x: fish.x, y: fish.y, angle });
+    game.sound()?.bubble(0.65);
+  }
+
+  function action(room, key) {
+    if (key !== ' ') return false;
+    const run = room.octopus;
+    if (run.phase === 'intro') {
+      let end = 0;
+      for (const line of opening) {
+        end += openingDuration(line);
+        if (run.age < end) {
+          run.age = end + 0.001;
+          break;
+        }
+      }
+      return true;
+    }
+    if (run.phase === 'farewell') {
+      const index = Math.max(-1, Math.floor((run.age - visionPause) / lineTime));
+      if (run.age < visionEnd) run.age = visionPause + (index + 1) * lineTime;
+      return true;
+    }
+    if (run.phase === 'slice' && !run.cut) {
+      const path = slashPaths[run.cuts.length];
+      const origin = { x: run.fish.x, y: run.fish.y };
+      const lead = clamp(distance(origin, path.a) / 1600, 0.10, 0.32);
+      run.cut = { ...path, origin, lead, age: 0 };
+    }
+    if (['play', 'chest', 'exit'].includes(run.phase) && run.time >= run.nextDash) {
+      const [dx, dy] = game.keyDir();
+      run.dash = { angle: dx || dy ? Math.atan2(dy, dx) : run.fish.angle, until: run.time + 0.28, hit: false };
+      run.nextDash = run.time + 0.52;
+    }
+    return true;
+  }
+
+  function direction(fish, angle) {
+    fish.angle = Math.atan2(Math.sin(angle), Math.cos(angle));
+    fish.facing = Math.cos(angle) < 0 ? -1 : 1;
+  }
+
+  function turnFish(fish, angle, dt) {
+    const change = Math.atan2(Math.sin(angle - fish.angle), Math.cos(angle - fish.angle));
+    direction(fish, fish.angle + clamp(change, -13 * dt, 13 * dt));
+  }
+
+  function swim(run, dt, [dx, dy], open = false) {
+    const fish = run.fish;
+    const before = { x: fish.x, y: fish.y, angle: fish.angle, facing: fish.facing };
+    const knock = run.knock?.until > run.time ? run.knock : null;
+    const dash = run.dash?.until > run.time ? run.dash : null;
+    if (knock || dash) {
+      const { angle } = knock || dash;
+      const speed = knock ? 467.5 : run.tuning.dash_speed;
+      fish.vx = Math.cos(angle) * speed;
+      fish.vy = Math.sin(angle) * speed;
+      turnFish(fish, knock ? fish.angle : angle, dt);
+    } else {
+      const recoil = run.recoilUntil > run.time;
+      if (recoil) [dx, dy] = [0, 0];
+      const ease = 1 - Math.exp(-(recoil ? 5.8 : dx || dy ? 8 : 4.8) * dt);
+      fish.vx = lerp(fish.vx, dx * run.tuning.swim_speed, ease);
+      fish.vy = lerp(fish.vy, dy * run.tuning.swim_speed, ease);
+      const speed = Math.hypot(fish.vx, fish.vy);
+      if (speed > 16) turnFish(fish, Math.atan2(fish.vy, fish.vx), dt);
+    }
+    if (arenaContact(fish, open) && !arenaContact(before, open)) {
+      fish.angle = before.angle;
+      fish.facing = before.facing;
+    }
+    const hit = moveInArena(fish, { x: fish.x + fish.vx * dt, y: fish.y + fish.vy * dt }, open, !!dash);
+    if (dash && run.phase === 'chest' && hitsChestLid(before, fish)) {
+      openChest(run, fish, dash.angle);
+      return;
+    }
+    if (hit) {
+      if (dash) {
+        if (game.rebound(fish, hit.x, hit.y)) run.recoilUntil = run.time + 0.24;
+      } else {
+        const into = Math.min(0, fish.vx * hit.x + fish.vy * hit.y);
+        fish.vx -= hit.x * into;
+        fish.vy -= hit.y * into;
+      }
+    }
+    if (dash && !dash.hit && run.phase === 'play') dash.hit = damageBoss(run, before, fish, run.tuning.dash_damage, 20, true);
+  }
+
+  function hitsChestLid(before, fish) {
+    // Sweep the fish's hull against the lid above the stone ledge.
+    const { aspect } = arenaLayout(false);
+    const lid = { x: chest.x + 5, y: chest.y - 23 };
+    const radiusX = 55 + collisionRadius;
+    const radiusY = 12 + collisionRadius * aspect;
+    const hullPoint = (pose, offset) => {
+      const heading = Math.atan2(Math.sin(pose.angle) / aspect, Math.cos(pose.angle));
+      return {
+        x: (pose.x + Math.cos(heading) * offset - lid.x) / radiusX,
+        y: (pose.y + Math.sin(heading) * offset * aspect - lid.y) / radiusY
+      };
+    };
+    return [-20, 0, 20].some(offset =>
+      segmentDistance({ x: 0, y: 0 }, hullPoint(before, offset), hullPoint(fish, offset)) <= 1);
+  }
+
+  function openChest(run, fish, angle) {
+    phase(run, 'opening');
+    fish.vx = Math.cos(angle) * 880;
+    fish.vy = Math.sin(angle) * 880;
+    game.rebound(fish, -Math.cos(angle), -Math.sin(angle));
+    run.recoilUntil = run.time + 0.27;
+    run.lidPieces = Array.from({ length: 20 }, (_, index) => ({
+      x: rand(-46, 52), y: rand(-31, -12), vx: rand(-195, 195), vy: rand(-225, -60),
+      size: rand(3, 14), spin: rand(-9, 9), metal: index % 5 === 0
+    }));
+    game.sound()?.woodBreak?.();
+  }
+
+  function watchOrb(run, dt, keys) {
+    swim(run, dt, keys);
+    const fish = run.fish;
+    if (!keys[0] && !keys[1] && run.time >= (run.recoilUntil ?? 0)) {
+      const rise = run.phase === 'opening' ? 0 : run.phase === 'orb' ? smooth(run.age / riseTime) : 1;
+      steerInArena(fish, fish, Math.atan2(chest.y - 143 * rise - fish.y, chest.x - fish.x), dt);
+    }
+  }
+
+  function armRoot(index) {
+    return mounts[index];
+  }
+
+  function weakPoints(attack) {
+    return attack.spots?.filter(spot => !spot.hit)
+      .map(spot => ({ ...attackArmPoint(attack, spot.t), spot })) ?? [];
+  }
+
+  function restingArm(index, time, limp = 0) {
+    const root = armRoot(index);
+    const [length, sweep, bend, curl] = idleArms[index];
+    const points = [root];
+    const step = length / armSamples;
+    let { x, y } = root;
+    for (let i = 0; i < armSamples; i++) {
+      const t = (i + 0.5) / armSamples;
+      const sway = Math.sin(time * 1.85 - t * 4.8 + index * 0.66) * Math.sin(Math.PI * t) * 0.16;
+      const heading = root.normal + (sweep * Math.sin(Math.PI * t) + bend * Math.sin(2 * Math.PI * t)
+        + curl * smooth((t - 0.54) / 0.46) + sway) * (1 - limp * 0.70);
+      const settled = lerp(heading, Math.PI / 2, limp * smooth(t) * 0.55);
+      x += Math.cos(settled) * step;
+      y += Math.sin(settled) * step;
+      points.push({ x, y });
+    }
+    return points;
+  }
+
+  function sampleArm(points, t) {
+    const sample = t * (points.length - 1);
+    const i = Math.min(points.length - 2, Math.floor(sample));
+    return point(points[i], points[i + 1], sample - i);
+  }
+
+  function attackArmPoint(attack, t) {
+    let strike = armPoint(attack.root, attack.tip, t, attack.bend);
+    if (attack.wallGrip && t > 0.79) {
+      const tip = attack.tip;
+      const flat = { x: tip.x, y: tip.y + (1 - t) * attack.wallDirection * 300 };
+      strike = point(strike, flat, attack.wallGrip * smooth((t - 0.79) / 0.16));
+    }
+    return attack.relax ? point(strike, sampleArm(attack.rest, t), attack.relax) : strike;
+  }
+
+  const bodyStrain = attack => attack?.stuck ? Math.sin(attack.age * 15) : 0;
+  const bodyOffset = attack => bodyStrain(attack) * 12 + (attack?.recoil ?? 0);
+  const perchY = (time, strain = 0) => perchDrop + Math.sin(time * 1.7) * 5 + strain * 5;
+
+  function valvePose({ attack, tuning }) {
+    const sinceShot = attack?.age - (attack?.lastFire ?? -Infinity);
+    const beforeShot = 0.43 + (attack?.index ?? 0) * tuning.ink_interval - (attack?.age ?? 0);
+    const release = attack?.kind === 'ink' ? 1 - smooth(sinceShot / 0.14) : 0;
+    const charge = attack?.kind === 'ink' && attack.index < attack.count
+      ? smooth(1 - beforeShot / 0.15) * (1 - release) : 0;
+    return { length: 1 - charge * 0.70 + release * 1.02, width: 1 + charge * 0.95 - release * 0.64, release };
+  }
+
+  function attackStep(run, dt) {
+    if (!run.attack && run.time >= run.nextAttack) {
+      const kind = ['slap', 'ink', 'sneak', 'ink'][run.pattern++ % 4];
+      const count = kind === 'slap' ? run.tuning.slap_count
+        : kind === 'sneak' ? Math.floor(rand(run.tuning.sneak_min, run.tuning.sneak_max + 1)) : run.tuning.ink_burst;
+      run.attack = { kind, index: 0, age: 0, veil: 0, count };
+    }
+    const attack = run.attack;
+    if (!attack) return;
+    if (attack.kind === 'sneak') {
+      sneakStep(run, attack, dt);
+      return;
+    }
+    attack.age += dt;
+    if (attack.kind === 'ink') {
+      if (attack.age >= 0.43 + attack.index * run.tuning.ink_interval && attack.index < attack.count) {
+        attack.lastFire = attack.age;
+        const origin = { x: inkVent.x + 37 - 43 * valvePose(run).length, y: inkVent.y + perchY(run.time) };
+        const angle = Math.atan2(run.fish.y - origin.y, run.fish.x - origin.x);
+        run.ink.push({ ...origin, angle });
+        game.sound()?.bloop?.(rand(0.75, 1), rand(0.85, 1.2));
+        attack.index++;
+      }
+      if (attack.age > 0.83 + (attack.count - 1) * run.tuning.ink_interval) finishAttack(run);
+      return;
+    }
+
+    const wind = 1;
+    if (attack.age >= wind && attack.age - dt < wind) {
+      game.sound()?.woosh?.(rand(0.8, 1.2), rand(0.85, 1.2));
+    }
+    if (attack.age < wind || !attack.target) attack.target = { x: run.fish.x, y: run.fish.y };
+    const lastSlap = attack.index === attack.count - 1;
+    const armIndex = attack.index % mounts.length;
+    if (lastSlap) attack.target = { x: 45, y: clamp(attack.target.y, 190, 445) };
+    const contactAt = wind + 0.20;
+    const thrust = smooth((attack.age - wind) / 0.20);
+    const retractAt = lastSlap ? attack.retractAt ?? Infinity : contactAt;
+    attack.stuck = lastSlap && attack.age >= contactAt && attack.age < retractAt;
+    if (attack.stuck && !attack.spots) {
+      attack.wallDirection = attack.target.y < 320 ? 1 : -1;
+      attack.spots = [rand(0.43, 0.55), rand(0.62, 0.73), rand(0.81, 0.92)].map(t => ({ t, hit: false }));
+      attack.retractAt = attack.age + squashAt;
+      game.sound()?.stretchSquash?.();
+    }
+    const releaseAge = attack.age - retractAt;
+    attack.wallGrip = attack.spots ? 1 - smooth(releaseAge / 0.10) : 0;
+    const recoil = clamp(releaseAge / 0.48, 0, 1);
+    attack.recoil = lastSlap ? 88 * Math.sin(Math.PI * recoil) * (1 - recoil) : 0;
+    const strain = bodyStrain(attack);
+    const offset = bodyOffset(attack);
+    const drift = perchY(run.time, strain);
+    const root = armRoot(armIndex);
+    attack.root = { ...root, x: root.x + offset, y: root.y + drift };
+    attack.rest = restingArm(armIndex, run.time).map(p => ({ x: p.x + offset, y: p.y + drift }));
+    const rest = attack.rest.at(-1);
+    const raised = { x: root.x + (rest.x - root.x) * 0.65, y: root.y - 130 };
+    const returnProgress = lastSlap
+      ? 1 - (1 - clamp(releaseAge / 0.31, 0, 1)) ** 3
+      : smooth(releaseAge);
+    const windProgress = smooth(attack.age / wind);
+    attack.tip = attack.age < wind ? point(rest, raised, windProgress)
+      : attack.age < retractAt ? point(raised, attack.target, thrust)
+      : point(attack.target, rest, returnProgress);
+    attack.relax = attack.age < wind ? 1 - windProgress : returnProgress;
+    attack.bend = attack.stuck ? strain * 24 : lerp(-44, 0, thrust);
+    const spine = [0, 0.25, 0.5, 0.75, 1].map(t => attackArmPoint(attack, t));
+    if (!attack.hit && thrust > 0 && attack.age < wind + 0.23 &&
+        spine.some((p, i) => i > 0 && segmentDistance(run.fish, spine[i - 1], p) < 34)) {
+      attack.hit = true;
+      hurt(run, run.tuning.slap_damage, attack.root);
+    }
+    if (attack.age >= retractAt + 1) {
+      attack.index++;
+      attack.age = 0;
+      attack.root = attack.tip = attack.target = null;
+      attack.hit = attack.stuck = false;
+      if (attack.index === attack.count) finishAttack(run);
+    }
+  }
+
+  function sneakStep(run, attack, dt) {
+    if (attack.returning) {
+      attack.veil = Math.max(0, attack.veil - dt);
+      if (attack.veil === 0) finishAttack(run);
+      return;
+    }
+    if (attack.veil < vanishTime) {
+      attack.veil = Math.min(vanishTime, attack.veil + dt);
+      return;
+    }
+    if (!attack.root) {
+      const { x, y } = run.fish;
+      const side = x < W / 2 ? 1 : -1;
+      attack.root = { x: clamp(x + side * rand(165, 310), 115, W - 115),
+        y: clamp(y + rand(-180, 180), 105, H - 115) };
+    }
+    attack.age += dt;
+    const t = attack.age;
+    const curlAt = emergeTime + sneakLunge, fadeAt = curlAt + sneakCurl;
+    if (t >= emergeTime && t - dt < emergeTime) {
+      game.sound()?.woosh?.(rand(0.8, 1.2), rand(0.85, 1.2));
+    }
+    if (t < emergeTime || !attack.target) attack.target = { x: run.fish.x, y: run.fish.y };
+    const angle = Math.atan2(attack.target.y - attack.root.y, attack.target.x - attack.root.x);
+    const curledPoint = { x: attack.root.x + Math.cos(angle) * 113, y: attack.root.y + Math.sin(angle) * 113 };
+    const shoot = smooth((t - emergeTime) / sneakLunge);
+    const retract = smooth((t - curlAt) / sneakCurl);
+    const vanish = smooth((t - fadeAt) / sneakFade);
+    const emerge = clamp(t / emergeTime, 0, 1);
+    const growth = t < emergeTime ? smooth(emerge) : 1 - vanish;
+    attack.opacity = t < emergeTime ? Math.sqrt(emerge) : 1 - vanish;
+    attack.coil = t < emergeTime ? 1 : t < curlAt ? 1 - shoot : retract;
+    attack.coilSize = 57 * growth;
+    const extended = point(curledPoint, attack.target, shoot * (1 - retract));
+    attack.tip = point(attack.root, extended, growth);
+    attack.bend = attack.curl = 0;
+    if (t >= emergeTime && t < curlAt && !attack.hit) {
+      const spine = [0, 0.25, 0.5, 0.75, 1].map(f => armPoint(attack.root, attack.tip, f, 0, 0, attack.coil, attack.coilSize));
+      if (spine.some((p, i) => i > 0 && segmentDistance(run.fish, spine[i - 1], p) < 34)) {
+        attack.hit = true;
+        hurt(run, run.tuning.slap_damage, attack.root);
+      }
+    }
+    if (t >= fadeAt + sneakFade) {
+      attack.index++;
+      attack.age = 0;
+      attack.root = attack.tip = attack.target = null;
+      attack.hit = false;
+      if (attack.index >= attack.count) attack.returning = true;
+    }
+  }
+
+  function finishAttack(run) {
+    run.attack = null;
+    run.nextAttack = run.time + run.tuning.attack_recovery;
+  }
+
+  function makeInkSplash() {
+    const x = rand(145, W - 145), y = rand(125, H - 125);
+    const scale = rand(1, 1.5);
+    const width = rand(136, 174) * scale, height = rand(86, 115) * scale;
+    const tilt = rand(0, Math.PI * 2);
+    const rim = [];
+    const stain = new Path2D();
+    const drops = new Path2D();
+    for (let i = 0; i < 12; i++) {
+      const heading = tilt + i * Math.PI / 6 + rand(-0.11, 0.11);
+      const dx = Math.cos(heading) * width, dy = Math.sin(heading) * height;
+      const reach = rand(0.83, 1.65);
+      rim.push({ x: x + dx * reach, y: y + dy * reach });
+      const hollow = heading + 0.21;
+      const inset = rand(0.52, 0.82);
+      rim.push({
+        x: x + Math.cos(hollow) * width * inset,
+        y: y + Math.sin(hollow) * height * inset
+      });
+
+      if (reach > 1.12) {
+        const spray = reach + rand(0.16, 0.46);
+        const px = x + dx * spray, py = y + dy * spray;
+        const size = rand(3, 12) * scale;
+        drops.moveTo(px + Math.cos(heading) * size, py + Math.sin(heading) * size);
+        drops.ellipse(px, py, size, size * rand(0.45, 0.8), heading, 0, Math.PI * 2);
+      }
+    }
+    const start = point(rim.at(-1), rim[0], 0.5);
+    stain.moveTo(start.x, start.y);
+    rim.forEach((p, i) => {
+      const next = point(p, rim[(i + 1) % rim.length], 0.5);
+      stain.quadraticCurveTo(p.x, p.y, next.x, next.y);
+    });
+    stain.closePath();
+    return { stain, drops, remaining: inkSplashTime };
+  }
+
+  function paintInkSplashes(ctx, splashes) {
+    ctx.save();
+    ctx.fillStyle = '#130d1c';
+    for (const { stain, drops, remaining } of splashes) {
+      ctx.globalAlpha = remaining / inkSplashTime;
+      ctx.fill(drops);
+      ctx.fill(stain);
+    }
+    ctx.restore();
+  }
+
+  function projectiles(run, dt) {
+    for (const shot of run.shots) {
+      const from = { ...shot };
+      shot.x += Math.cos(shot.angle) * run.tuning.bubble_speed * dt;
+      shot.y += Math.sin(shot.angle) * run.tuning.bubble_speed * dt;
+      shot.dead = damageBoss(run, from, shot, run.tuning.bubble_damage, 6);
+      if (run.phase !== 'play') return;
+    }
+    for (const shot of run.ink) {
+      const from = { ...shot };
+      shot.x += Math.cos(shot.angle) * run.tuning.ink_speed * dt;
+      shot.y += Math.sin(shot.angle) * run.tuning.ink_speed * dt;
+      if (segmentDistance(run.fish, from, shot) < 24) {
+        shot.dead = true;
+        run.inkSplashes.push(makeInkSplash());
+        game.sound()?.splat?.(rand(0.75, 1), rand(0.85, 1.2));
+        hurt(run, run.tuning.ink_damage, shot);
+      }
+    }
+    const active = p => !p.dead && p.x > 0 && p.x < W && p.y > 0 && p.y < H;
+    run.shots = run.shots.filter(active);
+    run.ink = run.ink.filter(active);
+  }
+
+  function splitCorpse(run) {
+    let pieces = [[{ x: 485, y: 100 }, { x: W, y: 100 }, { x: W, y: H }, { x: 485, y: H }]];
+    for (const { a, b } of run.cuts) {
+      const side = p => (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+      pieces = pieces.flatMap(polygon => [-1, 1].map(sign => {
+        const clipped = [];
+        polygon.forEach((p, i) => {
+          const q = polygon[(i + 1) % polygon.length];
+          const s = sign * side(p), t = sign * side(q);
+          if (s >= 0) clipped.push(p);
+          if ((s < 0) !== (t < 0)) clipped.push(point(p, q, s / (s - t)));
+        });
+        return clipped;
+      }).filter(polygon => polygon.length >= 3));
+    }
+    run.chunks = pieces.map(polygon => {
+      const middle = polygon.reduce((sum, p) => ({ x: sum.x + p.x / polygon.length, y: sum.y + p.y / polygon.length }), { x: 0, y: 0 });
+      return { polygon, angle: Math.atan2(middle.y - (365 + perchDrop), middle.x - boss.x) };
+    });
+  }
+
+  function steer(room, dt, keys) {
+    const run = room.octopus;
+    const fish = run.fish;
+    run.age += dt;
+    run.time += dt * (run.phase === 'warp' ? lerp(1, 0.08, smooth(run.age / 0.85))
+      : run.phase === 'slice' ? 0.28 : run.phase === 'pieces' ? lerp(0.28, 1, smooth(run.age / 1.8)) : 1);
+    run.blood = run.blood.filter(hit => run.time - hit.at < 0.95);
+    if (run.inkSplashes.length) {
+      for (const splash of run.inkSplashes) splash.remaining -= dt;
+      run.inkSplashes = run.inkSplashes.filter(splash => splash.remaining > 0);
+    }
+    fish.flip ??= fish.facing;
+    switch (run.phase) {
+      case 'arrival':
+        fish.x = lerp(35, 183, smooth(run.age));
+        if (run.age >= 1) {
+          game.sound()?.doorSlam?.();
+          phase(run, 'intro');
+        }
+        break;
+      case 'intro':
+        if (!dialogue(run, opening)) {
+          phase(run, 'play');
+          run.nextAttack = run.time + 1;
+        }
+        break;
+      case 'play': {
+        swim(run, dt, keys);
+        if (run.phase !== 'play') break;
+        const aim = game.aim;
+        if (aim.inside && aim.firing) tap(room, aim.x, aim.y);
+        projectiles(run, dt);
+        if (run.phase === 'play') attackStep(run, dt);
+        break;
+      }
+      case 'warp':
+        if (run.age >= 0.85) {
+          phase(run, 'farewell');
+        }
+        break;
+      case 'farewell': {
+        const index = Math.floor((run.age - visionPause) / lineTime);
+        const fade = smooth((run.age - visionEnd) / visionFade);
+        game.sound()?.visionAmbience?.(true, 1 - fade);
+        if (index >= 0 && index < farewell.length && run.spokenLine !== index) {
+          run.spokenLine = index;
+          game.sound()?.bubble(0.45);
+        }
+        if (fade === 1) {
+          game.sound()?.visionAmbience?.(false);
+          Object.assign(fish, { x: 560, y: 310, facing: 1, angle: 0 });
+          phase(run, 'vision-return');
+        }
+        break;
+      }
+      case 'vision-return':
+        if (run.age >= returnFade) phase(run, 'slice');
+        break;
+      case 'slice':
+        if (run.cut) {
+          const cut = run.cut;
+          cut.age += dt;
+          const staging = cut.age < cut.lead;
+          if (!staging && !cut.sounded) {
+            cut.sounded = true;
+            game.sound()?.swordSlash?.(0.98);
+          }
+          const from = staging ? cut.origin : cut.a;
+          const to = staging ? cut.a : cut.b;
+          const progress = staging ? smooth(cut.age / cut.lead) : smooth((cut.age - cut.lead) / slashTime);
+          Object.assign(fish, point(from, to, progress));
+          turnFish(fish, Math.atan2(to.y - from.y, to.x - from.x), dt);
+          if (cut.age >= cut.lead + slashTime + 0.11) {
+            run.cuts.push(cut);
+            run.cut = null;
+            if (run.cuts.length === 3) {
+              splitCorpse(run);
+              phase(run, 'pieces');
+            }
+          }
+        }
+        break;
+      case 'pieces':
+        if (run.age >= 1.8) {
+          phase(run, 'approach');
+        }
+        break;
+      case 'approach': {
+        const target = { x: 652, y: chest.y - 17 };
+        const distanceLeft = distance(fish, target);
+        steerInArena(fish, point(fish, target, Math.min(1, 275 * dt / (distanceLeft || 1))),
+          distanceLeft < 2 ? 0 : Math.atan2(target.y - fish.y, target.x - fish.x), dt);
+        if (distanceLeft <= 275 * dt && Math.abs(fish.angle) < 0.03 && fish.flip > 0.98) phase(run, 'chest');
+        break;
+      }
+      case 'chest':
+        swim(run, dt, keys);
+        break;
+      case 'opening':
+        watchOrb(run, dt, keys);
+        if (run.age >= breakTime + revealDelay) {
+          phase(run, 'orb');
+          game.sound()?.orbReveal?.(true, riseTime);
+        }
+        break;
+      case 'orb':
+        watchOrb(run, dt, keys);
+        if (run.age >= beamAt + beamTime) {
+          phase(run, 'breach');
+          game.breakRightWall(room);
+        }
+        break;
+      case 'breach':
+        watchOrb(run, dt, keys);
+        game.stepWallBreak(room);
+        if (room.opened.right) phase(run, 'exit');
+        break;
+      case 'exit':
+        swim(run, dt, keys, true);
+        if (fish.x >= exitX) {
+          phase(run, 'departing');
+          game.sound()?.orbReveal?.(false, 2.6);
+          run.stats.octopusCleared = true;
+          if (!room.review) game.beatRoom();
+          game.enterFinale(room, { ...run.stats });
+        }
+        break;
+    }
+    fish.flip += clamp(fish.facing - fish.flip, -dt / 0.12, dt / 0.12);
+    return { x: fish.x * game.view.w / W, y: fish.y * game.view.h / H, facing: fish.facing, positioned: true };
+  }
+
+  function ellipse(ctx, x, y, rx, ry, color, angle = 0) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, angle, 0, 2 * Math.PI);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function mountingAngle(root, heading) {
+    const difference = Math.atan2(Math.sin(heading - root.normal), Math.cos(heading - root.normal));
+    return root.normal + clamp(difference, -mountLimit, mountLimit);
+  }
+
+  function armPoint(root, tip, t, bend, _curl = 0, coil = 0, coilSize = 0) {
+    const dx = tip.x - root.x, dy = tip.y - root.y;
+    const angle = Math.atan2(dy, dx);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    let p;
+    if (root.normal !== undefined) {
+      const pivot = mountingAngle(root, angle);
+      const length = Math.hypot(dx, dy);
+      const startHandle = length * (0.15 + Math.max(0, Math.cos(pivot - angle)) * 0.20);
+      const c1 = { x: root.x + Math.cos(pivot) * startHandle, y: root.y + Math.sin(pivot) * startHandle };
+      const c2 = { x: tip.x - cos * length * 0.38 - sin * bend, y: tip.y - sin * length * 0.38 + cos * bend };
+      const u = 1 - t;
+      p = {
+        x: u ** 3 * root.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t ** 3 * tip.x,
+        y: u ** 3 * root.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t ** 3 * tip.y
+      };
+    } else {
+      p = point(root, tip, t);
+    }
+    if (coil > 0) {
+      const theta = t * Math.PI * 1.85;
+      const r = coilSize * (0.86 - 0.35 * t) * t;
+      const forward = coilSize * 0.36 * t + r * (1 - Math.cos(theta));
+      const lateral = r * Math.sin(theta);
+      p.x = lerp(p.x, root.x + cos * forward - sin * lateral, coil);
+      p.y = lerp(p.y, root.y + sin * forward + cos * lateral, coil);
+    }
+    return p;
+  }
+
+  function arm(ctx, { root, points, skin, fadeRoot = false, composite }) {
+    const tip = points.at(-1);
+    const length = distance(root, tip);
+    if (length < 1) return;
+    const radius = root.radius ?? 12;
+    const count = points.length - 1;
+    const underside = tip.x >= root.x ? 1 : -1;
+    const sections = points.map((p, i) => {
+      const before = points[Math.max(0, i - 1)], after = points[Math.min(count, i + 1)];
+      const dx = after.x - before.x, dy = after.y - before.y;
+      const angle = Math.atan2(dy, dx);
+      const t = i / count;
+      // Keep the inside edge from turning inside-out on a tight curl.
+      const incoming = Math.atan2(p.y - before.y, p.x - before.x);
+      const outgoing = Math.atan2(after.y - p.y, after.x - p.x);
+      const turn = Math.abs(Math.atan2(Math.sin(outgoing - incoming), Math.cos(outgoing - incoming)));
+      const clearance = i > 0 && i < count && turn > 0.04
+        ? (distance(before, p) + distance(p, after)) * 0.43 / turn : Infinity;
+      const taper = 0.9 + (radius - 0.9) * (1 - t) ** 1.13;
+      return { ...p, angle, nx: -Math.sin(angle), ny: Math.cos(angle), radius: Math.min(taper, clearance) };
+    });
+    const ribbon = (extra, upper, lower) => {
+      const edge = (i, side) => {
+        const section = sections[i];
+        const r = section.radius + extra * smooth(i * length / (count * 19));
+        return { x: section.x + section.nx * side * r, y: section.y + section.ny * side * r };
+      };
+      const path = new Path2D();
+      const start = edge(0, upper);
+      path.moveTo(start.x, start.y);
+      for (let i = 1; i < count; i++) {
+        const p = edge(i, upper), next = point(p, edge(i + 1, upper), 0.5);
+        path.quadraticCurveTo(p.x, p.y, next.x, next.y);
+      }
+      const end = edge(count, upper), other = edge(count, lower);
+      const last = sections[count];
+      const cap = last.radius + extra;
+      const dx = Math.cos(last.angle) * cap, dy = Math.sin(last.angle) * cap;
+      path.lineTo(end.x, end.y);
+      path.bezierCurveTo(end.x + dx, end.y + dy, other.x + dx, other.y + dy, other.x, other.y);
+      for (let i = count - 1; i > 0; i--) {
+        const p = edge(i, lower), next = point(p, edge(i - 1, lower), 0.5);
+        path.quadraticCurveTo(p.x, p.y, next.x, next.y);
+      }
+      const back = edge(0, lower);
+      path.lineTo(back.x, back.y);
+      path.closePath();
+      return path;
+    };
+    const pigment = color => {
+      if (!fadeRoot) return color;
+      const gradient = ctx.createLinearGradient(root.x, root.y, tip.x, tip.y);
+      gradient.addColorStop(0, color.slice(0, 7) + '00');
+      gradient.addColorStop(0.12, color.slice(0, 7) + '25');
+      gradient.addColorStop(0.52, color);
+      gradient.addColorStop(1, color);
+      return gradient;
+    };
+    const details = () => {
+      if (root.radius) {
+        const shade = ctx.createLinearGradient(root.x, root.y, tip.x, tip.y);
+        shade.addColorStop(0, '#4b293500');
+        shade.addColorStop(Math.min(0.8, 40 / length), '#4b293525');
+        shade.addColorStop(1, '#4b293550');
+        ctx.fillStyle = shade;
+      } else ctx.fillStyle = pigment('#4b293550');
+      ctx.fill(ribbon(0, 0.42 * underside, underside));
+      const alpha = ctx.globalAlpha;
+      for (let i = Math.max(2, Math.round(count * 0.18)); i < count; i += 2) {
+        const { x, y, angle, nx, ny, radius: r } = sections[i];
+        if (skin && Math.hypot(x - 870, y - 327) < 92) continue;
+        if (fadeRoot) ctx.globalAlpha = alpha * smooth(i / (count * 0.55));
+        const sx = x + nx * underside * r * 0.72, sy = y + ny * underside * r * 0.72;
+        ellipse(ctx, sx, sy, r * 0.28, r * 0.17, '#d9a084', angle);
+        ellipse(ctx, sx, sy, r * 0.12, r * 0.08, '#935747', angle);
+      }
+      ctx.globalAlpha = alpha;
+    };
+    const shape = ribbon(0, -1, 1);
+    if (composite) {
+      const bounds = sections.reduce((box, { x, y, radius }) => ({
+        left: Math.min(box.left, x - radius), right: Math.max(box.right, x + radius),
+        top: Math.min(box.top, y - radius), bottom: Math.max(box.bottom, y + radius)
+      }), { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity });
+      composite.shape.addPath(shape);
+      composite.arms.push({ shape, bounds, details, root, tip });
+    } else {
+      ctx.fillStyle = pigment('#46263a');
+      ctx.fill(ribbon(2, -1, 1));
+      ctx.fillStyle = skin ?? pigment('#844f45');
+      ctx.fill(shape);
+      details();
+    }
+  }
+
+  const mantle = new Path2D(
+    'M 781 242 C 784 231 797 228 810 233 C 819 236 829 234 837 232 ' +
+    'C 847 229 856 240 869 243 C 877 246 883 246 892 242 ' +
+    'C 931 230 973 227 1001 245 C 1029 263 1033 283 1014 303 ' +
+    'C 993 324 947 334 908 324 C 895 321 891 314 884 317 ' +
+    'C 877 320 887 330 885 339 C 881 349 861 353 845 355 ' +
+    'C 821 359 790 351 778 340 C 769 332 775 322 779 311 ' +
+    'C 788 292 787 272 781 256 C 779 250 778 246 781 242 Z'
+  );
+  function outside(path) {
+    const mask = new Path2D();
+    mask.rect(-W, -H, W * 3, H * 3);
+    mask.addPath(path);
+    return mask;
+  }
+
+  const outsideHead = outside(mantle);
+
+  function paintArmLayers(ctx, arms) {
+    const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    arms.forEach((arm, i) => {
+      const nearer = arms.slice(i + 1).filter(other => overlaps(arm.bounds, other.bounds));
+      const farther = arms.slice(0, i).filter(other => overlaps(arm.bounds, other.bounds));
+      ctx.save();
+      for (const cover of nearer) {
+        cover.mask ??= outside(cover.shape);
+        ctx.clip(cover.mask, 'evenodd');
+      }
+      arm.details();
+      if (farther.length) {
+        const under = new Path2D();
+        farther.forEach(other => under.addPath(other.shape));
+        ctx.clip(under);
+        ctx.clip(outsideHead, 'evenodd');
+        const { root, tip } = arm;
+        const nearRoot = Math.min(0.7, 52 / distance(root, tip));
+        const edge = ctx.createLinearGradient(root.x, root.y, tip.x, tip.y);
+        edge.addColorStop(0, '#46263a00');
+        edge.addColorStop(nearRoot, '#46263a00');
+        edge.addColorStop(Math.min(1, nearRoot + 0.13), '#46263adc');
+        edge.addColorStop(1, '#46263adc');
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = 2.8;
+        ctx.lineJoin = 'round';
+        ctx.stroke(arm.shape);
+      }
+      ctx.restore();
+    });
+  }
+
+  // Feather the rounded outline around the two outer arm-to-mantle joins.
+  // The recesses between the arms use the original vector contours.
+  const joint = { x: 750, y: 287, w: 170, h: 58 };
+  const sideJoins = [{ x: 779, y: 310 }, { x: 891, y: 320 }];
+  const bodyCanvas = document.createElement('canvas');
+  bodyCanvas.width = W;
+  bodyCanvas.height = H;
+  const bodyCtx = bodyCanvas.getContext('2d');
+  const jointPadding = 24;
+  const jointMask = document.createElement('canvas');
+  jointMask.width = joint.w + jointPadding * 2;
+  jointMask.height = joint.h + jointPadding * 2;
+  const jointMaskCtx = jointMask.getContext('2d');
+  const jointPatch = document.createElement('canvas');
+  jointPatch.width = joint.w;
+  jointPatch.height = joint.h;
+  const jointPatchCtx = jointPatch.getContext('2d');
+  const jointFeather = document.createElement('canvas');
+  jointFeather.width = joint.w;
+  jointFeather.height = joint.h;
+  const jointFeatherCtx = jointFeather.getContext('2d');
+  const featherPixels = jointFeatherCtx.createImageData(joint.w, joint.h);
+  for (let y = 0; y < joint.h; y++) {
+    for (let x = 0; x < joint.w; x++) {
+      const proximity = Math.min(...sideJoins.map(join =>
+        Math.hypot((x + joint.x - join.x) / 28, (y + joint.y - join.y) / 23)));
+      featherPixels.data[(y * joint.w + x) * 4 + 3] = 255 * smooth((1 - proximity) / 0.55);
+    }
+  }
+  jointFeatherCtx.putImageData(featherPixels, 0, 0);
+
+  const jointFilters = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  jointFilters.setAttribute('width', '0');
+  jointFilters.setAttribute('height', '0');
+  jointFilters.setAttribute('aria-hidden', 'true');
+  jointFilters.style.position = 'absolute';
+  jointFilters.innerHTML = [[63, 25, '#46263a'], [108, 33, '#fff']].map(([low, range, color], i) =>
+    `<filter id="octopus-joint-${i}" color-interpolation-filters="sRGB">
+      <feComponentTransfer in="SourceAlpha" result="mask">
+        <feFuncA type="linear" slope="${255 / range}" intercept="${-low / range}"/>
+      </feComponentTransfer>
+      <feFlood flood-color="${color}"/>
+      <feComposite in2="mask" operator="in"/>
+    </filter>`).join('');
+  document.body.append(jointFilters);
+  jointPatchCtx.filter = 'url(#octopus-joint-1)';
+  const canRoundJunction = jointPatchCtx.filter?.startsWith('url(');
+  jointPatchCtx.filter = 'none';
+
+  const corpseCanvas = document.createElement('canvas');
+  corpseCanvas.width = W;
+  corpseCanvas.height = H;
+  const corpseCtx = corpseCanvas.getContext('2d');
+
+  function octopusSkin(ctx, highlight) {
+    const skin = ctx.createRadialGradient(895, 223, 8, 879, 267, 233);
+    skin.addColorStop(0, highlight);
+    skin.addColorStop(0.45, '#985941');
+    skin.addColorStop(0.77, '#874d45');
+    skin.addColorStop(1, '#774247');
+    return skin;
+  }
+
+  function paintSilhouette(ctx, shape, skin) {
+    ctx.strokeStyle = '#46263a';
+    ctx.lineWidth = 5;
+    ctx.lineJoin = 'round';
+    ctx.stroke(shape);
+    ctx.fillStyle = skin;
+    ctx.fill(shape);
+  }
+
+  function paintSoftJunction(ctx, shape, highlight) {
+    if (!canRoundJunction) {
+      paintSilhouette(ctx, shape, octopusSkin(ctx, highlight));
+      return;
+    }
+    const { x, y, w, h } = joint;
+    bodyCtx.clearRect(0, 0, W, H);
+    paintSilhouette(bodyCtx, shape, octopusSkin(bodyCtx, highlight));
+
+    jointMaskCtx.clearRect(0, 0, jointMask.width, jointMask.height);
+    jointMaskCtx.setTransform(1, 0, 0, 1, jointPadding - x, jointPadding - y);
+    jointMaskCtx.filter = 'blur(5px)';
+    jointMaskCtx.fill(shape);
+    jointMaskCtx.filter = 'none';
+    jointMaskCtx.resetTransform();
+
+    jointPatchCtx.clearRect(0, 0, w, h);
+    jointPatchCtx.save();
+    jointPatchCtx.filter = 'url(#octopus-joint-1)';
+    jointPatchCtx.drawImage(jointMask, -jointPadding, -jointPadding);
+    jointPatchCtx.restore();
+
+    jointPatchCtx.save();
+    jointPatchCtx.globalCompositeOperation = 'source-in';
+    jointPatchCtx.translate(-x, -y);
+    jointPatchCtx.fillStyle = octopusSkin(jointPatchCtx, highlight);
+    jointPatchCtx.fillRect(x, y, w, h);
+    jointPatchCtx.restore();
+
+    jointPatchCtx.save();
+    jointPatchCtx.globalCompositeOperation = 'destination-over';
+    jointPatchCtx.filter = 'url(#octopus-joint-0)';
+    jointPatchCtx.drawImage(jointMask, -jointPadding, -jointPadding);
+    jointPatchCtx.restore();
+
+    // Crossfade the rounded patch into the original silhouette at its edges.
+    jointPatchCtx.globalCompositeOperation = 'destination-in';
+    jointPatchCtx.drawImage(jointFeather, 0, 0);
+    jointPatchCtx.globalCompositeOperation = 'source-over';
+    bodyCtx.globalCompositeOperation = 'destination-out';
+    bodyCtx.drawImage(jointFeather, x, y);
+    bodyCtx.globalCompositeOperation = 'lighter';
+    bodyCtx.drawImage(jointPatch, x, y);
+    bodyCtx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(bodyCanvas, 0, 0);
+  }
+
+  const pupil = new Path2D(
+    'M -13 -6 C -11 -2 -8 0 -6 0 C -3 0 -2 -4 0 -4 C 3 -4 4 0 7 0 ' +
+    'C 9 0 11 -3 13 -6 C 13 0 11 5 7 6 C 3 6 1 2 0 2 C -2 2 -4 6 -7 6 C -11 6 -13 0 -13 -6 Z'
+  );
+
+  const markings = ['#65a8ae72', '#e5a67762', '#4e2f445d'].map(color => ({ color, path: new Path2D() }));
+  const scatter = seed => {
+    const value = Math.sin(seed) * 43758.5453;
+    return value - Math.floor(value);
+  };
+  for (let i = 0; i < 78; i++) {
+    const r = 2 + i % 7;
+    const mark = new Path2D();
+    mark.moveTo(-r, -1);
+    mark.bezierCurveTo(-r * 0.8, -r, r * 0.45, -r * 0.3, r, -r * 0.6);
+    mark.bezierCurveTo(r * 1.4, r * 0.8, -r * 0.45, r * 1.2, -r, -1);
+    const transform = new DOMMatrix().translate(785 + scatter(i * 12.9898) * 216,
+      186 + scatter(i * 78.233) * 183).rotate(i * 137.508);
+    markings[i % 6 === 0 ? 0 : i % 3 ? 1 : 2].path.addPath(mark, transform);
+  }
+
+  const veilBounds = { x: 500, y: 120, w: 620, h: 460 };
+  const veilCanvas = document.createElement('canvas');
+  veilCanvas.width = veilBounds.w;
+  veilCanvas.height = veilBounds.h;
+  const veilCtx = veilCanvas.getContext('2d');
+  const veilBrush = document.createElement('canvas');
+  veilBrush.width = veilBrush.height = 112;
+  const brushCtx = veilBrush.getContext('2d');
+  const brush = brushCtx.createRadialGradient(56, 56, 21, 56, 56, 56);
+  brush.addColorStop(0, '#000');
+  brush.addColorStop(0.65, '#000b');
+  brush.addColorStop(1, '#0000');
+  brushCtx.fillStyle = brush;
+  brushCtx.fillRect(0, 0, 112, 112);
+  const camouflagePatches = Array.from({ length: 11 * 8 }, (_, i) => ({
+    x: (i % 11 + 0.25 + scatter(i + 3) * 0.55) * 57,
+    y: (Math.floor(i / 11) + 0.25 + scatter(i + 27) * 0.55) * 57,
+    order: scatter((i + 1) * 67.353),
+    size: 84 + scatter(i + 231) * 39
+  }));
+
+  function camouflage(ctx, run) {
+    const progress = clamp(run.attack.veil / vanishTime, 0, 1);
+    const { x, y, w, h } = veilBounds;
+    veilCtx.clearRect(0, 0, w, h);
+    veilCtx.save();
+    veilCtx.translate(-x, -y);
+    creature(veilCtx, { ...run, attack: null });
+    veilCtx.restore();
+    veilCtx.save();
+    veilCtx.globalCompositeOperation = 'destination-out';
+    for (const patch of camouflagePatches) {
+      const opacity = smooth((progress - patch.order * 0.72) / 0.23);
+      if (opacity <= 0) continue;
+      veilCtx.globalAlpha = opacity;
+      const size = patch.size * (0.6 + opacity * 0.5);
+      veilCtx.drawImage(veilBrush, patch.x - size / 2, patch.y - size / 2, size, size);
+    }
+    veilCtx.restore();
+    ctx.save();
+    ctx.globalAlpha *= 1 - smooth((progress - 0.80) / 0.20);
+    ctx.drawImage(veilCanvas, x, y);
+    ctx.restore();
+  }
+
+  function creature(ctx, run, dead = false, vision = false) {
+    const attack = run.attack;
+    const strain = bodyStrain(attack);
+    const deflate = vision ? smooth(run.age - (visionPause + lineTime * 6)) : dead ? 1 : 0;
+    const sway = vision ? Math.sin(run.time * 1.25) * (1 - deflate) : 0;
+    const drop = vision ? 60 + sway * 5 + deflate * 8
+      : dead ? fallenDrop : perchY(run.time, strain);
+    if (attack?.kind === 'sneak') {
+      if (attack.veil < vanishTime) {
+        camouflage(ctx, run);
+      } else if (attack.tip && attack.opacity > 0) {
+        ctx.save();
+        ctx.globalAlpha *= attack.opacity;
+        const points = Array.from({ length: armSamples + 1 }, (_, i) =>
+          armPoint(attack.root, attack.tip, i / armSamples, 0, 0, attack.coil, attack.coilSize));
+        arm(ctx, { root: attack.root, points, fadeRoot: true });
+        ctx.restore();
+      }
+      return;
+    }
+    ctx.save();
+    const offset = bodyOffset(attack);
+    ctx.translate(offset, drop);
+    if (vision && deflate) {
+      ctx.translate(0, 445 * deflate * 0.12);
+      ctx.scale(1, 1 - deflate * 0.12);
+    }
+    const highlight = run.flash > run.time ? '#edb087' : vision ? '#cc9873' : '#b57851';
+    const skin = octopusSkin(ctx, highlight);
+    const paintArm = (i, composite = null) => {
+      const root = armRoot(i);
+      const active = attack?.kind === 'slap' && attack.index % mounts.length === i && attack.tip;
+      const points = active ? Array.from({ length: armSamples + 1 }, (_, n) => {
+        const p = attackArmPoint(attack, n / armSamples);
+        return { x: p.x - offset, y: p.y - drop };
+      }) : restingArm(i, run.time, deflate);
+      arm(ctx, { root, points, skin, composite });
+    };
+    const paintEye = (x, y, scale) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(scale, scale);
+      ellipse(ctx, 0, 0, 22, 18, '#8a5140', -0.3);
+      const crossed = dead && (!vision || deflate > 0);
+      ellipse(ctx, -3, 1, 15, 10, crossed ? '#9b6b57' : '#dfb577', -0.25);
+      if (crossed) {
+        game.paintFallenEye(ctx, -3, 1, vision ? lerp(0.4, 1.55, deflate) : 1.55, '#382536');
+      } else {
+        ctx.fillStyle = '#241936';
+        ctx.fill(pupil);
+        ellipse(ctx, -8, -3, 2.4, 1.8, '#fff1cf');
+      }
+      ctx.restore();
+    };
+    backArms.forEach(i => paintArm(i));
+    paintEye(784, 244, 0.78);
+    const foreground = { shape: new Path2D(mantle), arms: [] };
+    frontArms.forEach(i => paintArm(i, foreground));
+    paintSoftJunction(ctx, foreground.shape, highlight);
+    ctx.save();
+    ctx.clip(mantle);
+    for (const { color, path } of markings) {
+      ctx.fillStyle = color;
+      ctx.fill(path);
+    }
+    ctx.restore();
+    paintArmLayers(ctx, foreground.arms);
+    paintEye(835, 252, 1);
+    const { length, width, release } = valvePose(run);
+    const x = at => inkVent.x + 37 + (at - 37) * length;
+    const y = at => inkVent.y + at;
+    const siphon = new Path2D();
+    siphon.moveTo(x(37), y(-23));
+    siphon.bezierCurveTo(x(26), y(-15 * width), x(4), y(-19 * width), x(-7), y(-13));
+    siphon.bezierCurveTo(x(-16), y(-9), x(-15), y(7), x(-4), y(8));
+    siphon.bezierCurveTo(x(14), y(10 * width), x(31), y(-1 * width), x(43), y(-12));
+    ctx.fillStyle = skin;
+    ctx.fill(siphon);
+    const rim = ctx.createLinearGradient(x(-8), y(0), x(37), y(-12));
+    rim.addColorStop(0, '#46263a');
+    rim.addColorStop(0.48, '#46263a9c');
+    rim.addColorStop(1, '#46263a00');
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.5;
+    ctx.stroke(siphon);
+    ellipse(ctx, x(-5), y(-3), 4 + release * 4, 8 + release * 3, '#d39368', -0.29);
+    ellipse(ctx, x(-6), y(-3), 2.6 + release * 4, 5.7 + release * 3, '#3a252f', -0.29);
+    ctx.restore();
+    if (attack?.stuck) {
+      ctx.save();
+      ctx.shadowColor = '#ff383a';
+      ctx.shadowBlur = 25;
+      for (const p of weakPoints(attack)) {
+        ellipse(ctx, p.x, p.y, 14, 11, '#ee3348');
+        ellipse(ctx, p.x, p.y, 6, 5, '#ffe3ca');
+      }
+      ctx.restore();
+    }
+  }
+
+  function paintFish(ctx, run) {
+    const fish = run.fish;
+    ctx.save();
+    ctx.translate(fish.x, fish.y);
+    if (run.hurtUntil > run.time) ctx.globalAlpha = 0.65 + 0.35 * Math.cos(run.time * 34);
+    const flip = fish.flip ?? fish.facing;
+    const angle = Math.asin(Math.sin(fish.angle)) * (flip < 0 ? -1 : 1);
+    const aspect = (game.view.w / W) / (game.view.h / H);
+    ctx.scale(1, aspect);
+    game.paintFish(0, 0, Math.atan2(Math.sin(angle) / aspect, Math.cos(angle)), flip,
+      fishLength, 'tricorn', 0, run.dash || run.cut ? 1.6 : 0.88);
+    ctx.restore();
+  }
+
+  const sliceFish = document.createElement('canvas');
+  const sliceGhost = document.createElement('canvas');
+  const sliceGhostCtx = sliceGhost.getContext('2d');
+
+  function paintSliceTrail(ctx, run) {
+    const cut = run.cut;
+    const aspect = (game.view.w / W) / (game.view.h / H);
+    const size = Math.ceil(fishLength * 2 * Math.max(1, aspect));
+    const center = size / 2;
+    const source = game.capture(size, size, () => {
+      paintFish(game.ctx, { ...run, fish: { ...run.fish, x: center, y: center } });
+    }, sliceFish);
+    if (sliceGhost.width !== source.width || sliceGhost.height !== source.height) {
+      sliceGhost.width = source.width;
+      sliceGhost.height = source.height;
+    }
+    sliceGhostCtx.clearRect(0, 0, sliceGhost.width, sliceGhost.height);
+    sliceGhostCtx.filter = 'brightness(1.55) saturate(0.65)';
+    sliceGhostCtx.drawImage(source, 0, 0);
+
+    ctx.save();
+    const alpha = ctx.globalAlpha;
+    for (let i = 10; i >= 1; i--) {
+      const age = cut.age - i * 0.021;
+      if (age < 0 || age > cut.lead + slashTime) continue;
+      const leading = age < cut.lead;
+      const a = leading ? cut.origin : cut.a;
+      const b = leading ? cut.a : cut.b;
+      const progress = leading ? smooth(age / cut.lead) : smooth((age - cut.lead) / slashTime);
+      const { x, y } = point(a, b, progress);
+      ctx.globalAlpha = alpha * lerp(0.39, 0.09, (i - 1) / 9);
+      ctx.drawImage(sliceGhost, x - center, y - center, size, size);
+    }
+    ctx.restore();
+  }
+
+  const mouthHalf = () => game.gapH() * H / game.view.h / 2;
+  const stoneOverlap = () => Math.ceil(game.rockOverlap * W / game.view.w) + 2;
+
+  const collisionRadius = 25;
+  const cellSize = 54;
+  let arenaSize;
+  const rockLayouts = new Map();
+
+  function arenaLayout(open) {
+    const half = mouthHalf();
+    const overlap = stoneOverlap();
+    const aspect = (game.view.w / W) / (game.view.h / H);
+    const size = [half, overlap, aspect, game.view.w, game.view.h].join(':');
+    if (arenaSize !== size) {
+      arenaSize = size;
+      rockLayouts.clear();
+    }
+    if (rockLayouts.has(open)) return rockLayouts.get(open);
+    const ceiling = H / 2 - half, floor = H / 2 + half;
+    const left = -overlap - 24, right = W + overlap + 24;
+    const top = [[left, -45], [right, -45], [right, ceiling], [exitX, ceiling], [W - 46, 92],
+      [980, 48], [870, 72], [780, 36], [650, 53], [475, 32], [302, 65], [160, 49], [49, 96],
+      [42, ceiling], [left, ceiling]];
+    const bottom = [[left, floor], [42, floor], [48, 492], [151, 544], [292, 550], [405, 573], [570, 561],
+      [623, 552], [666, 532], [706, 505], [743, 466], [776, 420], [821, 393], [864, 382], [906, 387],
+      [946, 405], [975, 438], [998, 485], [1023, 510], [1044, 495], [exitX, floor],
+      [right, floor], [right, H + 45], [left, H + 45]];
+    const closed = [...top.slice(0, 2), ...bottom.slice(-2), ...bottom.slice(0, -3), ...top.slice(3)];
+    const sections = open ? [
+      [top, top.map((_, edge) => edge >= 2 && edge < top.length - 1)],
+      [bottom, bottom.map((_, edge) => edge < bottom.length - 3)]
+    ] : [[closed, closed.map((_, edge) => edge >= 4 && edge < closed.length - 1)]];
+    const cells = new Map();
+    const shapes = sections.map(([points, rough], i) => {
+      const perimeter = [];
+      const shape = game.makeRock(points, rough, 71 + i, [0, W], perimeter);
+      perimeter.forEach(([x, worldY], j) => {
+        const [endX, endWorldY] = perimeter[(j + 1) % perimeter.length];
+        const y = worldY / aspect, endY = endWorldY / aspect;
+        const dx = endX - x, dy = endY - y;
+        const length = Math.hypot(dx, dy);
+        if (!length) return;
+        const sign = shape.out;
+        const edge = { x, y, dx, dy, length, nx: dy * sign / length, ny: -dx * sign / length };
+        const x0 = Math.floor((Math.min(x, endX) - collisionRadius) / cellSize);
+        const x1 = Math.floor((Math.max(x, endX) + collisionRadius) / cellSize);
+        const y0 = Math.floor((Math.min(y, endY) - collisionRadius) / cellSize);
+        const y1 = Math.floor((Math.max(y, endY) + collisionRadius) / cellSize);
+        for (let cx = x0; cx <= x1; cx++) {
+          for (let cy = y0; cy <= y1; cy++) {
+            const key = cx + cy * 128;
+            if (!cells.has(key)) cells.set(key, []);
+            cells.get(key).push(edge);
+          }
+        }
+      });
+      return shape;
+    });
+    const layout = { key: size + ':' + open, overlap, aspect, cells, shapes };
+    rockLayouts.set(open, layout);
+    return layout;
+  }
+
+  function arenaContact(pose, open) {
+    const { cells, aspect } = arenaLayout(open);
+    const angle = Math.atan2(Math.sin(pose.angle) / aspect, Math.cos(pose.angle));
+    let contact = null, deepest = 0;
+    for (const offset of [-20, 0, 20]) {
+      const x = pose.x + Math.cos(angle) * offset;
+      const y = pose.y / aspect + Math.sin(angle) * offset;
+      // The left entrance stays closed after Fish arrives from the tunnel.
+      if (x - collisionRadius < 42) return { x: 1, y: 0 };
+      const edges = cells.get(Math.floor(x / cellSize) + Math.floor(y / cellSize) * 128);
+      if (!edges) continue;
+      for (const edge of edges) {
+        const u = clamp(((x - edge.x) * edge.dx + (y - edge.y) * edge.dy) / edge.length ** 2, 0, 1);
+        const ox = x - (edge.x + u * edge.dx), oy = y - (edge.y + u * edge.dy);
+        const penetration = collisionRadius - Math.hypot(ox, oy);
+        if (penetration <= deepest) continue;
+        const radial = ox * edge.nx + oy * edge.ny > 0 && (u === 0 || u === 1);
+        const nx = radial ? ox : edge.nx, ny = (radial ? oy : edge.ny) / aspect;
+        const norm = Math.hypot(nx, ny);
+        contact = { x: nx / norm, y: ny / norm };
+        deepest = penetration;
+      }
+    }
+    return contact;
+  }
+
+  function moveInArena(pose, target, open, stopOnHit = false) {
+    const dx = target.x - pose.x, dy = target.y - pose.y;
+    const count = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 6));
+    let contact = null;
+    for (let i = 0; i < count; i++) {
+      const step = { x: pose.x + dx / count, y: pose.y + dy / count, angle: pose.angle };
+      const hit = arenaContact(step, open);
+      if (!hit) { pose.x = step.x; pose.y = step.y; continue; }
+      contact = hit;
+      if (stopOnHit) break;
+      const inward = Math.min(0, (dx * hit.x + dy * hit.y) / count);
+      step.x -= hit.x * inward;
+      step.y -= hit.y * inward;
+      if (!arenaContact(step, open)) { pose.x = step.x; pose.y = step.y; }
+    }
+    return contact;
+  }
+
+  function steerInArena(fish, target, angle, dt) {
+    const past = fish.angle, facing = fish.facing;
+    turnFish(fish, angle, dt);
+    if (arenaContact(fish, false)) { fish.angle = past; fish.facing = facing; }
+    moveInArena(fish, target, false);
+  }
+
+  function arenaStone(open) {
+    const { shapes, key, overlap } = arenaLayout(open);
+    return game.bake('octopus-cavern:' + key, W + 2 * overlap, H, () => {
+      game.ctx.translate(overlap, 0);
+      shapes.forEach((shape, i) => game.paintRock(shape, 71 + i, 0.58));
+    }, 1);
+  }
+
+  function tunnelColor(room, fraction) {
+    const index = Math.max(1, arenaPalette.findIndex(([stop]) => stop >= fraction));
+    const [a, first] = arenaPalette[index - 1];
+    const [b, second] = arenaPalette[index];
+    const { rgb, mix, css } = Aquarium;
+    const water = mix(rgb(first), rgb(second), (fraction - a) / (b - a));
+    const dim = room.octopus?.phase === 'departing' ? 0.63 : 0;
+    return css(mix(water, { r: 8, g: 13, b: 34 }, dim));
+  }
+
+  function arenaWater() {
+    return game.bake('octopus-water', W, H, () => {
+      const ctx = game.ctx;
+      const water = ctx.createLinearGradient(0, 0, 0, H);
+      for (const [stop, color] of arenaPalette) water.addColorStop(stop, color);
+      ctx.fillStyle = water;
+      ctx.fillRect(0, 0, W, H);
+      const light = ctx.createRadialGradient(755, 385, 5, 755, 385, 340);
+      light.addColorStop(0, '#679d9e44');
+      light.addColorStop(1, '#679d9e00');
+      ctx.fillStyle = light;
+      ctx.fillRect(0, 0, W, H);
+    }, 1);
+  }
+
+  function cavern(ctx, room, run) {
+    ctx.drawImage(arenaWater(), 0, 0);
+    for (let i = 0; i < 82; i++) {
+      const x = (i * 173.1 + run.time * (3 + i % 5)) % W;
+      const y = (i * 83.3 - run.time * 4 % H + H) % H;
+      ellipse(ctx, x, y, 0.8 + i % 3 * 0.52, 1.2, '#aad7de39');
+    }
+    for (const [x, y] of [[137, 552], [301, 567], [636, 569], [1018, 530]]) {
+      for (let i = 0; i < 7; i++) {
+        const root = x + i * 8;
+        const sway = Math.sin(run.time * 1.35 + i) * 13;
+        ctx.beginPath();
+        ctx.moveTo(root, y);
+        ctx.bezierCurveTo(root - 23, y - 36, root + 30 + sway, y - 51, root + sway, y - 48 - i * 6);
+        ctx.strokeStyle = i % 2 ? '#244e4a' : '#355c52';
+        ctx.lineWidth = 3 + i % 3;
+        ctx.stroke();
+      }
+    }
+    if (run.phase === 'exit') game.mouthLight(W, H / 2, mouthHalf() * 3, 2);
+    ctx.drawImage(arenaStone(room.gone.right), -stoneOverlap(), 0);
+    if (run.phase === 'departing') {
+      ctx.fillStyle = 'rgba(8,13,34,0.63)';
+      ctx.fillRect(W, 0, stoneOverlap(), H / 2 - mouthHalf());
+      ctx.fillRect(W, H / 2 + mouthHalf(), stoneOverlap(), H / 2 - mouthHalf());
+    }
+    if (run.phase !== 'arrival') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 251, 42, 117 * (run.phase === 'intro' ? smooth(run.age / 0.18) : 1));
+      ctx.clip();
+      ctx.fillStyle = '#322327';
+      ctx.fillRect(0, 250, 40, 120);
+      for (let x = 0; x < 37; x += 8) {
+        ctx.fillStyle = x % 3 ? '#785239' : '#58392c';
+        ctx.fillRect(x, 251, 7, 117);
+        ctx.fillStyle = '#a67a54';
+        ctx.fillRect(x + 1, 251, 1, 117);
+      }
+      for (const y of [263, 349]) {
+        ctx.fillStyle = '#3c4045';
+        ctx.fillRect(0, y, 39, 9);
+        for (const x of [6, 19, 32]) ellipse(ctx, x, y + 4, 2, 2, '#a28e74');
+      }
+      ctx.restore();
+    }
+  }
+
+  const treasurePhases = ['pieces', 'approach', 'chest', 'opening', 'orb', 'breach', 'exit', 'departing'];
+  function treasureNiche(ctx, covered, exposure, foreground = false) {
+    ctx.save();
+    ctx.globalAlpha *= exposure;
+    const inset = new Path2D('M -74 24 L -62 -16 L -27 -39 L 45 -41 L 74 -13 L 67 31 L 25 44 L -45 42 Z');
+    const recess = new Path2D();
+    recess.addPath(inset, new DOMMatrix().translate(chest.x, chest.y));
+    ctx.fillStyle = '#171b26';
+    ctx.strokeStyle = '#69727a';
+    ctx.lineWidth = 4;
+    if (!foreground) {
+      ctx.save();
+      const rock = new Path2D();
+      arenaLayout(false).shapes.forEach(shape => rock.addPath(shape.outline));
+      ctx.clip(rock);
+      ctx.fill(recess);
+      ctx.stroke(recess);
+      ctx.restore();
+    }
+    ctx.clip(recess);
+    treasure(ctx, covered);
+    ctx.restore();
+  }
+
+  function treasure(ctx, covered) {
+    ctx.save();
+    ctx.translate(chest.x, chest.y);
+    ellipse(ctx, 1, 37, 62, 11, '#0d1723a0');
+    const front = new Path2D('M -48 -9 L 45 -9 L 44 26 Q 43 34 36 36 H -38 Q -45 35 -46 29 Z');
+    const side = new Path2D('M 45 -9 L 61 -20 L 59 21 L 44 33 Z');
+    ctx.fillStyle = '#55382f';
+    ctx.fill(side);
+    const oak = ctx.createLinearGradient(0, -10, 0, 37);
+    oak.addColorStop(0, '#ab7952');
+    oak.addColorStop(1, '#55352c');
+    ctx.fillStyle = oak;
+    ctx.fill(front);
+    ctx.strokeStyle = '#352731';
+    ctx.lineWidth = 3;
+    ctx.stroke(front);
+    for (const y of [5, 19, 30]) {
+      ctx.strokeStyle = '#55352d';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-44, y);
+      ctx.bezierCurveTo(-20, y + 4, 18, y - 4, 43, y + 1);
+      ctx.stroke();
+    }
+    for (const x of [-38, 28]) {
+      ctx.fillStyle = '#ad8860';
+      ctx.fillRect(x, -9, 10, 43);
+      ctx.fillStyle = '#e2b879';
+      ctx.fillRect(x + 1, -7, 2, 38);
+      for (const y of [0, 13, 27]) ellipse(ctx, x + 5, y, 2, 2, '#5c483c');
+    }
+    ctx.fillStyle = '#c39a69';
+    ctx.fill(new Path2D('M -10 -6 H 11 V 9 Q 1 20 -10 9 Z'));
+    ctx.fillStyle = '#483030';
+    ctx.fill(new Path2D('M -2 3 A 3 3 0 1 1 3 3 L 4 10 H -3 Z'));
+    if (!covered) {
+      ctx.restore();
+      return;
+    }
+    ctx.translate(0, -9);
+    const lid = new Path2D('M -49 0 Q -47 -22 -29 -26 H 44 Q 61 -20 62 -11 L 45 0 Z');
+    ctx.fillStyle = '#875438';
+    ctx.fill(lid);
+    ctx.strokeStyle = '#bb9568';
+    ctx.lineWidth = 2.5;
+    ctx.stroke(lid);
+    ctx.stroke(new Path2D('M -36 -1 Q -35 -16 -24 -26 M 28 -1 Q 30 -17 41 -26 M -45 -9 Q 2 -17 58 -16'));
+    ctx.restore();
+  }
+
+  const orbArt = new Image();
+  orbArt.src = 'media/game/orb.webp';
+
+  function orb(ctx, run) {
+    const rising = run.phase === 'orb' ? smooth(run.age / riseTime) : 1;
+    const center = { x: chest.x, y: chest.y - 143 * rising + Math.sin(run.time * 2) * 5 * rising };
+    ctx.save();
+    ctx.globalAlpha *= rising;
+    const beamProgress = run.phase === 'orb' ? smooth((run.age - beamAt) / beamTime) : 1;
+    if (beamProgress > 0) {
+      ctx.save();
+      ctx.globalAlpha *= beamProgress;
+      ctx.beginPath();
+      ctx.moveTo(center.x, center.y);
+      ctx.lineTo(W, H / 2 - 40);
+      ctx.lineTo(W, H / 2 + 40);
+      ctx.closePath();
+      const beam = ctx.createLinearGradient(center.x, 0, W, 0);
+      beam.addColorStop(0, '#acdcff6b');
+      beam.addColorStop(0.65, '#acdcff50');
+      beam.addColorStop(1, '#acdcff00');
+      ctx.fillStyle = beam;
+      ctx.fill();
+      ctx.restore();
+    }
+    const light = ctx.createRadialGradient(center.x, center.y, 14, center.x, center.y, 119);
+    light.addColorStop(0, '#addfffbc');
+    light.addColorStop(1, '#6ad4f900');
+    ellipse(ctx, center.x, center.y, 119, 119, light);
+    const glass = ctx.createRadialGradient(center.x - 13, center.y - 18, 2, center.x, center.y, 45);
+    glass.addColorStop(0, '#edffff');
+    glass.addColorStop(0.47, '#8cceee');
+    glass.addColorStop(1, '#3b69ac');
+    ellipse(ctx, center.x, center.y, 45, 45, glass);
+    if (orbArt.naturalWidth) ctx.drawImage(orbArt, center.x - 45, center.y - 45, 90, 90);
+    ctx.restore();
+  }
+
+  function speech(ctx, name, line, anchor) {
+    ctx.save();
+    ctx.font = '600 20px Archivo, sans-serif';
+    const lines = [''];
+    for (const word of line.split(' ')) {
+      const i = lines.length - 1;
+      const next = lines[i] ? lines[i] + ' ' + word : word;
+      if (ctx.measureText(next).width > 390) lines.push(word);
+      else lines[i] = next;
+    }
+    const width = Math.max(180, ...lines.map(text => ctx.measureText(text).width + 42));
+    const height = 54 + lines.length * 25;
+    const x = clamp(anchor.x - width / 2, 45, W - width - 45);
+    const y = clamp(anchor.y - height - 40, 48, H - height - 80);
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, 18);
+    ctx.fillStyle = '#171c2bee';
+    ctx.fill();
+    ctx.strokeStyle = '#c5a779';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    const tail = clamp(anchor.x, x + 26, x + width - 26);
+    ctx.beginPath();
+    ctx.moveTo(tail - 10, y + height - 1);
+    ctx.lineTo(tail, y + height + 15);
+    ctx.lineTo(tail + 10, y + height - 1);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#efc78c';
+    ctx.fillText(name, x + 21, y + 28);
+    ctx.fillStyle = '#fff6e6';
+    lines.forEach((text, i) => ctx.fillText(text, x + 21, y + 56 + i * 25));
+    ctx.restore();
+  }
+
+  function label(ctx, text, x, y, size, color = '#fff2db') {
+    ctx.font = `700 ${size}px Archivo, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  }
+
+  function hud(ctx, run) {
+    game.paintCaveHealth(ctx, run.hp, W / 2, H - 30, run.tuning.player_health);
+    ctx.save();
+    ctx.translate(W / 2, 56);
+    const frame = new Path2D('M -168 4 Q -170 -15 -150 -24 H -30 Q -20 -37 0 -37 Q 20 -37 30 -24 H 150 Q 170 -15 168 4 L 150 23 H -150 Z');
+    const enamel = ctx.createLinearGradient(0, -36, 0, 25);
+    enamel.addColorStop(0, '#623e55');
+    enamel.addColorStop(1, '#241d34');
+    ctx.fillStyle = enamel;
+    ctx.fill(frame);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#b88e72';
+    ctx.stroke(frame);
+    const arms = [
+      'M 7 31 C 56 46 112 41 157 22 C 192 8 179 -27 155 -28 C 143 -30 140 -42 151 -45',
+      'M 12 30 C 47 45 84 25 109 25 C 139 26 139 42 162 39 C 175 37 182 29 178 21',
+      'M 13 29 C 49 27 77 37 94 32 C 120 24 105 13 119 13',
+      'M 10 31 C 32 49 58 48 66 40 C 75 31 65 24 55 28'
+    ].map(path => new Path2D(path));
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(side, 1);
+      ctx.lineCap = 'round';
+      arms.forEach((path, i) => {
+        ctx.lineWidth = 14 - i * 1.7;
+        ctx.strokeStyle = '#3d253d';
+        ctx.stroke(path);
+        ctx.lineWidth -= 3;
+        ctx.strokeStyle = ['#9e6159', '#ad6d60', '#b97a65', '#8c4c52'][i];
+        ctx.stroke(path);
+      });
+      for (const [x, y] of [[43, 41], [55, 42], [77, 39], [91, 37], [104, 33], [120, 32],
+        [135, 33], [149, 39], [163, 39], [174, 33], [172, 13], [180, 1], [179, -11], [172, -21], [162, -27]]) {
+        ellipse(ctx, x, y, 3.2, 2.4, '#ecc1a0');
+        ellipse(ctx, x, y, 1.4, 1.1, '#934f4e');
+      }
+      ctx.restore();
+    }
+    const head = ctx.createRadialGradient(-8, 23, 3, 0, 33, 29);
+    head.addColorStop(0, '#c27860');
+    head.addColorStop(1, '#62374d');
+    ellipse(ctx, 0, 32, 30, 23, head);
+    for (const x of [-11, 11]) {
+      ellipse(ctx, x, 30, 7, 5.2, '#e5b075');
+      ctx.save();
+      ctx.translate(x, 30);
+      ctx.scale(0.4, 0.48);
+      ctx.fillStyle = '#302039';
+      ctx.fill(pupil);
+      ctx.restore();
+    }
+    ctx.fillStyle = '#1b1627';
+    ctx.beginPath(); ctx.roundRect(-124, 6, 248, 11, 5); ctx.fill();
+    if (run.bossHp > 0) {
+      const health = ctx.createLinearGradient(0, 6, 0, 17);
+      health.addColorStop(0, '#e98d91');
+      health.addColorStop(1, '#a34667');
+      ctx.fillStyle = health;
+      ctx.beginPath(); ctx.roundRect(-123, 7, 246 * run.bossHp / run.tuning.boss_health, 9, 4); ctx.fill();
+    }
+    label(ctx, 'The Octopus', 0, -4, 20);
+    ctx.restore();
+  }
+
+  function draw(room, _dt, transit) {
+    const run = room.octopus;
+    if (!run) return;
+    const ctx = game.ctx;
+    const white = run.phase === 'farewell';
+    const dead = white || ['vision-return', 'slice', 'pieces'].includes(run.phase);
+    const line = run.phase === 'intro' ? dialogue(run, opening) : null;
+    const visionAge = run.age - visionPause;
+    const visionLine = white && farewell[Math.floor(visionAge / lineTime)];
+    const focus = visionLine?.[2] && !Portfolio.reduceMotion.matches;
+    const visionFish = { x: 290, y: 320, facing: 1, angle: 0 };
+    ctx.save();
+    ctx.scale(game.view.w / W, game.view.h / H);
+    if (white) {
+      game.paintVisionGround(ctx, W, H);
+      ellipse(ctx, 290, 417, 100, 12, '#c3c2b74f');
+      ellipse(ctx, 752, 472, 181, 14, '#c3c2b75c');
+    } else {
+      cavern(ctx, room, run);
+      if (treasurePhases.includes(run.phase)) {
+        const covered = ['pieces', 'approach', 'chest'].includes(run.phase);
+        treasureNiche(ctx, covered, run.phase === 'pieces' ? smooth(run.age / 1.8) : 1);
+      }
+    }
+    ctx.save();
+    if (focus) {
+      ctx.translate(W / 2, H * 0.53);
+      ctx.scale(1.48, 1.48);
+      ctx.translate(visionLine[0] === 'Fish' ? -visionFish.x : -723, -331);
+    }
+    if (run.phase === 'warp' && !Portfolio.reduceMotion.matches) {
+      const zoom = smooth(run.age / 0.85);
+      const center = point(run.fish, boss, 0.5);
+      ctx.translate(center.x, center.y);
+      ctx.transform(1 + zoom * 0.52, -zoom * 0.12, zoom * 0.10, 1 + zoom * 0.52, 0, 0);
+      ctx.translate(-center.x, -center.y);
+    }
+    if (run.phase === 'pieces') {
+      const t = smooth(run.age / 1.8);
+      corpseCtx.clearRect(0, 0, W, H);
+      creature(corpseCtx, run, true, false);
+      for (const { polygon, angle } of run.chunks) {
+        ctx.save();
+        ctx.globalAlpha = 1 - t;
+        ctx.translate(Math.cos(angle) * 66 * t, Math.sin(angle) * 66 * t);
+        ctx.beginPath();
+        polygon.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(corpseCanvas, 0, 0);
+        ctx.restore();
+      }
+    } else if (!treasurePhases.includes(run.phase)) {
+      ctx.save();
+      if (white) ctx.translate(-135, -37);
+      creature(ctx, run, dead, white);
+      ctx.restore();
+    }
+    if (['orb', 'breach', 'exit', 'departing'].includes(run.phase)) {
+      const dim = run.phase === 'orb' ? smooth(run.age / riseTime) : 1;
+      ctx.fillStyle = `rgba(8,13,34,${0.63 * dim})`;
+      ctx.fillRect(0, 0, W, H);
+      orb(ctx, run);
+      ctx.save();
+      ctx.filter = `brightness(${1 - 0.56 * dim})`;
+      treasureNiche(ctx, false, 1, true);
+      ctx.restore();
+      if (!transit) {
+        ctx.save();
+        ctx.scale(W / game.view.w, H / game.view.h);
+        game.paintWallBreak(room);
+        ctx.restore();
+      }
+    }
+    if (run.phase === 'opening' && run.age < breakTime) {
+      const age = run.age;
+      ctx.save();
+      ctx.globalAlpha = 1 - smooth(age / breakTime);
+      for (const piece of run.lidPieces) {
+        ctx.save();
+        ctx.translate(chest.x + piece.x + piece.vx * age,
+          chest.y + piece.y + piece.vy * age + 210 * age * age);
+        ctx.rotate(piece.spin * age);
+        ctx.fillStyle = piece.metal ? '#b58b61' : '#a36a44';
+        ctx.strokeStyle = '#55352d';
+        ctx.beginPath();
+        ctx.moveTo(-piece.size, -2);
+        ctx.lineTo(piece.size * 0.7, -4);
+        ctx.lineTo(piece.size, 1);
+        ctx.lineTo(-piece.size * 0.5, 4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+    for (const shot of run.shots) {
+      ellipse(ctx, shot.x, shot.y, 8, 8, '#64dcd988');
+      ellipse(ctx, shot.x - 2, shot.y - 2, 3, 2, '#d5fff7');
+    }
+    for (const hit of white ? [] : run.blood) {
+      const age = run.time - hit.at;
+      ctx.save();
+      ctx.globalAlpha *= clamp(1 - age / 0.95, 0, 1);
+      const cloud = ctx.createRadialGradient(hit.x, hit.y, 4, hit.x, hit.y, 24 + age * 18);
+      cloud.addColorStop(0, '#f14950cc');
+      cloud.addColorStop(1, '#b9153300');
+      ellipse(ctx, hit.x, hit.y, 24 + age * 18, 24 + age * 18, cloud);
+      for (const drop of hit.drops) {
+        const drift = (1 - Math.exp(-3 * age)) / 3;
+        ellipse(ctx, hit.x + drop.vx * drift, hit.y + drop.vy * drift,
+          drop.r * (1 + age), drop.r * 0.7, '#d73243', Math.atan2(drop.vy, drop.vx));
+      }
+      ctx.restore();
+    }
+    for (const shot of run.ink) ellipse(ctx, shot.x, shot.y, 14, 9, '#26142e', shot.angle);
+    if (!transit) {
+      if (run.cut) paintSliceTrail(ctx, run);
+      paintFish(ctx, white ? { ...run, fish: visionFish } : run);
+    }
+    const cuts = run.phase === 'slice' ? [...run.cuts, run.cut].filter(Boolean) : [];
+    for (const cut of cuts) {
+      const progress = smooth((cut.age - cut.lead) / slashTime);
+      if (progress <= cut.streakStart) continue;
+      const start = point(cut.a, cut.b, cut.streakStart);
+      const tip = point(cut.a, cut.b, Math.min(progress, cut.streakEnd));
+      const angle = Math.atan2(tip.y - start.y, tip.x - start.x);
+      const nx = -Math.sin(angle), ny = Math.cos(angle);
+      const mid = point(start, tip, 0.5);
+      for (const [width, tint] of [[7, '#a6d5e8'], [3.6, '#fff']]) {
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.quadraticCurveTo(mid.x + nx * width, mid.y + ny * width, tip.x, tip.y);
+        ctx.quadraticCurveTo(mid.x - nx * width, mid.y - ny * width, start.x, start.y);
+        ctx.fillStyle = tint;
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+    if (!transit && line) {
+      const anchor = line[0] === 'Fish' ? run.fish : boss;
+      speech(ctx, line[0], line[1], anchor);
+      label(ctx, 'Press Space to skip', W / 2, H - 18, 16);
+    }
+    if (!transit && run.phase === 'play') hud(ctx, run);
+    if (!transit && run.phase === 'slice' && !run.cut) label(ctx, 'Slice him up.', W / 2, H - 85, 24, '#ffe09a');
+    if (!transit && run.phase === 'orb' && run.age >= 5 && run.age < 9) {
+      speech(ctx, 'Fish', run.age < 7 ? "It's…" : '…beautiful…', run.fish);
+    }
+    if (visionLine) {
+      const age = visionAge % lineTime;
+      game.paintVisionSpeech(ctx, visionLine, smooth(Math.min(age / 0.26, (lineTime - age) / 0.25)), W, H);
+      label(ctx, 'Press Space to skip', W / 2, H - 15, 15, '#59493c');
+    }
+    const fade = run.phase === 'warp' ? smooth(run.age / 0.85)
+      : white ? Math.max(1 - run.age / 0.45, smooth((run.age - visionEnd) / visionFade))
+      : run.phase === 'vision-return' ? 1 - smooth(run.age / returnFade) : 0;
+    if (fade > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${fade})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    if (!transit && run.inkSplashes.length) paintInkSplashes(ctx, run.inkSplashes);
+    ctx.restore();
+  }
+
+  return {
+    setup, draw, steer, tap, action, continuous: true,
+    showDeath: room => room.octopus?.phase === 'failed',
+    ahead: () => [arenaWater, () => arenaStone(false), () => arenaStone(true)],
+    adaptiveResolution: room => room.octopus?.phase === 'play',
+    solids: () => [],
+    holds: room => !!room.octopus && !room.won,
+    drawsOwnFrame: true,
+    keepFrame: room => !!room.octopus,
+    fishEffect: room => ({ alpha: room.octopus ? 0 : 1 }),
+    inset: () => ({
+      x: (W - exitX) * game.view.w / W,
+      top: game.borderTop(),
+      y: game.border()
+    }),
+    breakWallTexture() {
+      const wall = arenaStone(false);
+      const snapshot = game.bake('octopus-breach:' + mouthHalf() + ':' + stoneOverlap(), wall.width, H, () => {
+        const ctx = game.ctx;
+        ctx.drawImage(wall, 0, 0);
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = 'rgba(8,13,34,0.63)';
+        ctx.fillRect(0, 0, wall.width, H);
+      }, 1);
+      const scale = game.view.w / W;
+      return [snapshot, -stoneOverlap() * scale, 0, wall.width * scale, game.view.h];
+    },
+    transitionWater: tunnelColor,
+    transitionFishLength: () => fishLength * game.view.w / W,
+    crosshair: room => room.octopus?.phase === 'play',
+    drawCursor: game.drawAimCursor,
+    hideGoal: room => !['play', 'chest', 'exit'].includes(room.octopus?.phase),
+    collapseHint: room => room.octopus?.phase === 'play',
+    hintStage: room => room.octopus?.phase,
+    goal: room => ({
+      chest: 'Dash into the chest to open it.',
+      exit: 'Swim into the tunnel.'
+    })[room.octopus?.phase]
+  };
+});
+
 /* src/assets/game/2-mechanics/pushpuzzle.js */
 /* Level mechanic: a push puzzle on a grid, from the sublevel's `field`, `moves`
    and `stars` (game.yaml; the rules are in Game-PushPuzzle.md). He is on the
@@ -5010,6 +9113,7 @@
     function parse(rows) {
       const f = { rock: [], algae: [], things: [], start: null, chest: null };
       f.grid = rows.map(row => String(row).trim().split(/\s+/));
+      f.rockKey = f.grid.map(row => row.map(tile => tile === 'X' ? 'X' : '.').join('')).join('/');
       f.rows = f.grid.length;
       f.cols = f.grid[0].length;
       f.grid.forEach((line, r) => line.forEach((ch, c) => {
@@ -5340,7 +9444,7 @@
     }
 
     const rockFor = (i, n, f, open) => ({
-      key: 'puzzle' + i + '.' + n + ':' + open,
+      key: 'puzzle' + i + '.' + n + ':' + open + ':' + f.rockKey,
       outlines: () => rockOutlines(f, open)
     });
 
@@ -5665,12 +9769,13 @@
 
     return {
       setup(room, sub) {
-        const field = parse(sub.field || ['S O O O O O O G']);
+        const puzzle = room.balance.puzzle[sub.puzzle];
+        const field = parse(puzzle.field);
         room.puzzle = {
           field,
           r: field.start ? field.start.r : 0, c: field.start ? field.start.c : 0,
-          left: sub.moves || 20, used: 0,
-          stars: sub.stars || [1, 2, 3],
+          left: puzzle.moves, used: 0,
+          stars: puzzle.stars,
           state: 'play',
           facing: 1, lunge: null, wade: -9, outAt: 0,
           shards: [], win: null, freed: false
@@ -5705,7 +9810,7 @@
 
       /* Everything the rooms of this level will want. */
       ahead(i, n, sub) {
-        const f = parse(sub.field || []);
+        const f = parse(game.balance.puzzle[sub.puzzle].field);
         return [
           () => bakeGravel(f, fit(f).cell),
           () => {
@@ -5720,6 +9825,7 @@
       },
 
       holds: room => !!room.puzzle && !room.puzzle.freed,
+      canEnterLeft: room => room.puzzle?.state === 'play',
 
       steer(room) {
         const p = room.puzzle;
@@ -5735,6 +9841,10 @@
           }
         }
         const win = p.win;
+        while (win && win.landed < win.stars && game.clock - win.at >= STAR_FLIGHT + win.landed * STAR_GAP) {
+          game.sound()?.bloop?.(0.8, 1.18 ** win.landed);
+          win.landed++;
+        }
         if (win && game.clock - win.at >= landedAt(win)) {
           p.freed = true;
           const sound = game.sound();
@@ -5832,6 +9942,3588 @@
         if (results && !game.kept.collapsed) game.stoneBehind(page.results, 17);
         setHidden(page.show, !results || !game.kept.collapsed);
       }
+    };
+  });
+})();
+
+/* src/assets/game/2-mechanics/shark-cave.js */
+/* World 3.2: the pursuit into the shark's cave. */
+(() => {
+  'use strict';
+
+  Portfolio.game.mechanic('shark-cave', game => {
+    const { clamp, lerp, rand } = game;
+    const width = 1000, height = 600, mapWidth = width * 3, mapHeight = height * 3;
+    const fishLength = 76;
+    const sharkScale = 3 * fishLength / (127 * 0.32);
+    const swordScale = 1.85;
+    const swordLength = 97 * swordScale * 0.92;
+    const hatchX = 420, hatchWidth = 100, hatchY = -176;
+    const entranceX = hatchX + hatchWidth / 2;
+    const entranceExit = 69;
+    const exitX = mapWidth - width, exitY = mapHeight - height;
+    const door = { x: mapWidth - 24, y: exitY + height / 2, top: exitY + 236, bottom: exitY + 364, unlockTime: 0.7 };
+    const exitTrigger = mapWidth - 31;
+    const chaseSeconds = 2;
+    const chaseGap = 880;
+    const sharkSwimSpeed = 110;
+    const fishChaseSpeed = sharkSwimSpeed + chaseGap / (2 * chaseSeconds);
+    const hatchContact = hatchY - 12 - fishLength * 0.58;
+    const fishStop = hatchContact - 10;
+    const fishAtDive = hatchY - chaseGap / 2;
+    const brakingTime = 2 * (fishStop - fishAtDive) / fishChaseSpeed;
+    const tailImpact = 1.02;
+    const spinStart = 0.76;
+    const spinEnd = 1.32;
+    const spinRecovery = 1.54;
+    const sharkStart = hatchY - 220;
+    const fishStart = sharkStart - chaseGap;
+    const shaftX = entranceX - 2640;
+    const upperHatchY = hatchY - 1420;
+    const bendY = upperHatchY + 640;
+    const wallEnd = hatchY - 24;
+    const passageSpeed = 575;
+    const exitGlowReach = 226;
+    const keyPickupTime = 0.85;
+    const tunnelHalfHeight = () => game.gapH() * height / game.view.h / 2;
+    const shaftHalfWidth = () => game.holeW() * width / game.view.w / 2;
+    const turnRadius = 120;
+    const passageRoute = [];
+    function routePoint(x, y) {
+      const last = passageRoute.at(-1);
+      passageRoute.push({ x, y, at: last ? last.at + Math.hypot(x - last.x, y - last.y) : 0 });
+    }
+    routePoint(shaftX, upperHatchY - 78);
+    routePoint(shaftX, bendY - turnRadius);
+    for (let i = 1; i <= 16; i++) {
+      const t = i / 16 * Math.PI / 2;
+      routePoint(shaftX + turnRadius * (1 - Math.cos(t)), bendY - turnRadius * (1 - Math.sin(t)));
+    }
+    const titleStart = passageRoute.at(-1).at;
+    routePoint(entranceX - turnRadius, bendY);
+    const titleEnd = passageRoute.at(-1).at;
+    for (let i = 1; i <= 16; i++) {
+      const t = i / 16 * Math.PI / 2;
+      routePoint(entranceX - turnRadius * (1 - Math.sin(t)), bendY + turnRadius * (1 - Math.cos(t)));
+    }
+    routePoint(entranceX, entranceExit);
+    const passageLength = passageRoute.at(-1).at;
+    // Room indices are in map order. Each connection supplies the opening on both sides.
+    const links = [
+      [0, 1, 48, 184], [1, 2, 254, 384], [2, 5, 678, 802], [5, 4, 253, 389],
+      [4, 3, 227, 365], [3, 6, 106, 226], [6, 7, 42, 172], [7, 8, 42, 172]
+    ];
+    const roomPlans = [
+      { beds: [[250, 961]], lamps: [[90, 143, -1, -1], [620, 80], [932, 328, 1, -1]],
+        rocks: [[[520, 0], [583, 0], [545, 100], [498, 158], [412, 222], [329, 246], [392, 195], [467, 132]]],
+        guards: [[[795, 107], [613, 118], [414, 357], [930, 373]]] },
+      { beds: [[56, 484]], lamps: [[72, 253, 0, -1], [926, 94, 1, -1]],
+        rocks: [[[0, 184], [24, 191], [94, 181], [229, 161], [261, 163], [272, 174], [252, 185], [107, 200], [0, 219]]],
+        guards: [[[814, 284], [196, 265]]] },
+      { beds: [[38, 667], [815, 956]], lamps: [],
+        guards: [[[578, 294], [393, 387]], [[857, 294], [838, 418]]], talk: 0 },
+      { beds: [[475, 899]], lamps: [[192, 448, 1, -1], [306, 390, 0, -1], [911, 132, 1, -0.65]],
+        rocks: [
+          [[212, 600], [232, 527], [217, 421], [215, 323], [247, 263], [327, 198],
+            [451, 172], [714, 174], [685, 199], [468, 209], [345, 243], [283, 294],
+            [267, 388], [277, 520], [310, 600]],
+          [[1000, 160], [932, 196], [855, 252], [768, 284], [661, 313], [543, 363],
+            [634, 374], [771, 343], [878, 307], [952, 253], [1000, 224]]
+        ],
+        guards: [[[220, 131], [102, 140], [91, 402], [737, 85]],
+          [[567, 459], [362, 442], [365, 300], [366, 442], [822, 466]]] },
+      { beds: [[468, 943]], lamps: [[63, 132, -1, -1], [484, 108], [882, 132, 1, -1]],
+        guards: [[[817, 283], [173, 270]]], jellies: [[234, 129], [712, 129], [181, 466]] },
+      { beds: [], lamps: [[274, 100], [878, 105]],
+        jellies: [[165, 99], [196, 281], [409, 123], [554, 347], [709, 230], [775, 443]] },
+      { beds: [[126, 912]], lamps: [[285, 109], [819, 109]],
+        rocks: [[[225, 0], [280, 0], [259, 104], [267, 199], [249, 316], [251, 394],
+          [231, 421], [219, 394], [224, 302], [231, 191], [225, 99], [236, 42]]],
+        guards: [[[450, 350], [335, 486], [164, 486], [142, 272]], [[633, 350], [880, 200]]],
+        patrolTurns: [1, 2], talk: 1 },
+      { beds: [[65, 923]], lamps: [[385, 139, 1, -1], [526, 143, -1, -1]],
+        rocks: [[[437, 0], [493, 0], [478, 98], [479, 182], [475, 281],
+          [480, 403], [453, 404], [436, 337], [440, 232], [426, 145], [442, 78]]],
+        guards: [[[236, 361], [132, 346], [248, 76]], [[812, 132], [689, 109], [564, 350]]],
+        jellies: [[349, 233], [534, 244], [831, 319]] },
+      { beds: [[55, 510]], lamps: [[78, 237], [920, 106, 1, -1]],
+        rocks: [
+          [[0, 172], [33, 180], [92, 169], [248, 157], [268, 164], [274, 175], [252, 182], [83, 190], [0, 211]],
+          [[1000, 0], [922, 0], [945, 90], [968, 161], [958, 201], [892, 236], [1000, 236]],
+          [[1000, 600], [908, 600], [939, 524], [965, 433], [950, 397], [892, 364], [1000, 364]]
+        ] }
+    ];
+    const roomX = index => index % 3 * width;
+    const roomY = index => Math.floor(index / 3) * height;
+    const roomAt = ({ x, y }) => clamp(Math.floor(y / height), 0, 2) * 3 + clamp(Math.floor(x / width), 0, 2);
+    const globalPoint = (index, [x, y]) => [x + roomX(index), y + roomY(index)];
+
+    function chamberRocks(plan, index) {
+      const openings = [[], [], [], []]; // Top, right, bottom, left.
+      if (index === 0) openings[0].push([hatchX - 22, hatchX + hatchWidth + 22]);
+      for (const [a, b, low, high] of links) {
+        const other = index === a ? b : index === b ? a : index;
+        const side = [-3, 1, 3, -1].indexOf(other - index);
+        if (side !== -1) openings[side].push([low, high]);
+      }
+      const walls = openings.flatMap((gaps, side) => {
+        if (index === 8 && side === 1) return [];
+        const horizontal = side % 2 === 0;
+        const length = horizontal ? width : height;
+        const point = (along, depth) => horizontal
+          ? [along, side === 0 ? depth : height - depth]
+          : [side === 3 ? depth : width - depth, along];
+        let start = 0;
+        const segments = [];
+        for (const [end, next] of [...gaps, [length, length]]) {
+          if (end > start) {
+            const span = end - start;
+            const mid = (start + end) / 2;
+            const inset = 26 + ((index * 13 + side * 17) % 14);
+            const cap = Math.min(24, span * 0.28);
+            segments.push([point(start, 0), point(end, 0), point(end, 5),
+              point(end - cap * 0.3, 17), point(end - cap, inset - 3),
+              point(mid, inset - 5), point(start + cap, inset),
+              point(start + cap * 0.3, 17), point(start, 5)]);
+          }
+          start = next;
+        }
+        return segments;
+      });
+      const corners = [[0, 0], [width, 0], [width, height], [0, height]].map(([x, y], i) => {
+        const sx = x === 0 ? 1 : -1, sy = y === 0 ? 1 : -1;
+        const horizontal = openings[y === 0 ? 0 : 2];
+        const vertical = openings[x === 0 ? 3 : 1];
+        const reachX = Math.min(65, ...horizontal.map(([low, high]) => x === 0 ? low : width - high));
+        const reachY = Math.min(65, ...vertical.map(([low, high]) => y === 0 ? low : height - high));
+        return [[x, y], [x + reachX * sx, y], [x + reachX * 0.64 * sx, y + reachY * 0.36 * sy],
+          [x, y + reachY * sy]];
+      });
+      return [...walls, ...corners, ...(plan.rocks ?? [])].map(poly => poly.map(point => globalPoint(index, point)));
+    }
+
+    const chamberWalls = roomPlans.map(chamberRocks);
+    const wallSolids = chamberWalls.map(polys => polys.map(polygonBounds));
+    const wallEdges = chamberWalls.map(polys => polys.flatMap(poly => poly.map(([x, y], i) => {
+      const [qx, qy] = poly[(i + 1) % poly.length];
+      const dx = qx - x, dy = qy - y;
+      return { x, y, dx, dy, length: dx * dx + dy * dy, left: Math.min(x, qx),
+        right: Math.max(x, qx), top: Math.min(y, qy), bottom: Math.max(y, qy) };
+    })));
+    const kelpBeds = roomPlans.flatMap((room, index) => room.beds.map(([start, end]) =>
+      [start + roomX(index), end + roomX(index), roomY(index) + height - 28]));
+    const roomOrder = [0, 1, 2, 5, 4, 3, 6, 7, 8];
+    const doorways = links.map(([a, b, low, high]) => {
+      const horizontal = roomY(a) === roomY(b);
+      const edge = horizontal ? Math.max(roomX(a), roomX(b)) : Math.max(roomY(a), roomY(b));
+      const start = low + (horizontal ? roomY(a) : roomX(a));
+      return { a, b, horizontal, edge, low: start, high: start + high - low };
+    });
+    const doorsByRoom = roomPlans.map((_, i) => doorways.filter(gap => gap.a === i || gap.b === i));
+    function doorwayPoint(gap, depth = 0) {
+      const middle = (gap.low + gap.high) / 2;
+      return gap.horizontal ? { x: gap.edge + depth, y: middle } : { x: middle, y: gap.edge + depth };
+    }
+
+    const navigation = roomPlans.map((_, index) => {
+      const points = [[155, 120], [500, 113], [830, 114], [177, 326], [378, 345], [517, 373],
+        [817, 339], [155, 485], [426, 460], [817, 429], [80, 480], [170, 550], [560, 505], [714, 110], [309, 470]];
+      const gaps = doorsByRoom[index].map(gap => {
+        const origin = gap.horizontal ? roomX(index) : roomY(index);
+        return doorwayPoint(gap, origin === gap.edge ? 48 : -48);
+      });
+      return [...points.map(point => {
+        const [x, y] = globalPoint(index, point);
+        return { x, y };
+      }), ...gaps];
+    });
+
+    const doorCenters = doorways.map(gap => doorwayPoint(gap));
+    const navPoints = [...navigation.flat(), ...doorCenters];
+    const navIndex = new Map(navPoints.map((point, index) => [point, index]));
+    const navRooms = navPoints.map(point => {
+      const doorIndex = doorCenters.indexOf(point);
+      return doorIndex < 0 ? [roomAt(point)] : [doorways[doorIndex].a, doorways[doorIndex].b];
+    });
+    const navEdges = new Map();
+
+    const conversations = [
+      { loop: 9, lines: [
+        [0, 'Soo, what are we doing here?'],
+        [1, "Don't know, they just told us to patrol."],
+        [0, 'Patrol for what? Nothing ever happens here.'],
+        [1, "Don't know, don't care. Nothing happening is fine by me."],
+        [0, 'Well, what if something does happen?'],
+        [1, '....'],
+        [1, 'Just stand here and act natural.'],
+        [1, 'Peas and carrots, peas and carrots.'],
+        [0, 'Ok... Peas and carrots, peas and carrots.'],
+        [1, 'Peas and carrots, peas and carrots.'],
+        [0, 'Peas and carrots, peas and carrots.']
+      ] },
+      { waitAtStart: true, lines: [
+        [0, 'Hey, do you like fish sticks?'],
+        [1, 'Yeah, I love them!'],
+        [0, 'What are you, a gay fish? lol'],
+        [1, '...'],
+        [1, "Don't talk to me again..."]
+      ] }
+    ];
+
+    const lineDuration = 4;
+    const visionPause = 2;
+    const visionFade = 2;
+    const visionReturnTime = 2;
+    const stretchTime = 1.55;
+    const visionSlashHold = 0.24, visionSlashTime = 0.46, visionSlashPause = 1.45;
+    const slashStart = () => visionPause + (dialogue.length - 1) * lineDuration;
+    const finalLineStart = () => slashStart() + visionSlashPause;
+    const speechEnd = () => finalLineStart() + lineDuration;
+    const visionLineAt = t => t >= finalLineStart() ? dialogue.length - 1
+      : t >= slashStart() ? -1 : Math.floor((t - visionPause) / lineDuration);
+    const slashProgress = t => smooth(clamp((t - slashStart() - visionSlashHold) / visionSlashTime, 0, 1));
+    const slashContactX = 705, slashFromX = 290, slashToX = 900;
+    let exitSnapshotId = 0;
+    const dialogue = [
+      ['Fish', 'You can rest now. Your leader will be joining you soon...'],
+      ['Shark', "Hahaha, you fool of a Fish! You don't even know what you're up against."],
+      ['Fish', "I know full well, which is precisely why I'm determined to stop it."],
+      ['Shark', 'HAH! Big words for a small Fish...'],
+      ['Shark', 'In a big pond... With even big..'],
+      ['Fish', "Enough! I don't have time for this. Where is the key?"],
+      ['Shark', "I ate it! You'll have to pry it from my cold dead body, fish scum!"],
+      ['Fish', 'That can be arranged...'],
+      ['Fish', 'Requiescat in pace.']
+    ];
+    const smooth = t => t * t * (3 - 2 * t);
+    const unit = (x, y) => {
+      const d = Math.hypot(x, y) || 1;
+      return [x / d, y / d];
+    };
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+    function enemy(kind, hp, route) {
+      const [[x, y]] = route;
+      return { kind, hp, maxHp: hp, x, y, route: route.map(([x, y]) => ({ x, y })), waypoint: 1, routeStep: 1, angle: Math.PI, next: 0, attacks: 0 };
+    }
+
+    function setup(room, sub) {
+      const tuning = room.balance.cave;
+      if (sub.lamp_room) {
+        const lamp = { x: 650, y: 260, mountX: 650, mountY: 24, radius: 225, hp: 10 };
+        room.cave = {
+          stats: game.world3Stats(room), tuning,
+          finalLamp: lamp, phase: 'play', time: 0, elapsed: 0, camera: 0, cameraY: 0, zoom: 1,
+          fish: { x: 90, y: height / 2, hp: tuning.player_health, vx: 0, vy: 0, facing: 1, angle: 0 },
+          enemies: [], talks: [], shark: {}, lamps: [lamp], shots: [], bursts: [], dashAt: 0, shotAt: 0
+        };
+        return;
+      }
+      const talks = [];
+      const enemies = roomPlans.flatMap((plan, index) => {
+        const guards = (plan.guards ?? []).map(route =>
+          enemy('swordfish', tuning.swordfish_health, route.map(point => globalPoint(index, point))));
+        if (plan.patrolTurns) guards[0].patrolTurns = plan.patrolTurns;
+        if (plan.talk !== undefined) {
+          const talk = { ...conversations[plan.talk], actors: guards, line: 0, age: 0 };
+          talks.push(talk);
+          guards.forEach((guard, i) => {
+            guard.angle = i === 0 ? 0 : Math.PI;
+            guard.rollTo = i === 0 ? 1 : -1;
+            guard.talk = talk;
+          });
+        }
+        const jellies = (plan.jellies ?? []).map((point, i) => {
+          const orbit = i * 2.4;
+          const [x, y] = globalPoint(index, point);
+          const foe = enemy('jelly', tuning.jelly_health, [[x, y]]);
+          return Object.assign(foe, { homeX: x - Math.cos(orbit) * 22, homeY: y - Math.sin(orbit) * 22,
+            orbit, contactAt: 0 });
+        });
+        return [...guards, ...jellies].map(foe => Object.assign(foe, { chamber: index }));
+      });
+      const shark = enemy('shark', tuning.shark_health, [[exitX + 745, door.y + 36], [exitX + 315, door.y + 40]]);
+      shark.chamber = 8;
+      enemies.push(shark);
+      enemies.forEach((foe, i) => { foe.coneOffset = i % 11 * 0.01; });
+      room.cave = {
+        stats: game.world3Stats(room), tuning, talks, chamber: 0,
+        phase: 'intro', elapsed: 0, time: 0, camera: 0, cameraY: fishStart - 100, zoom: 0.51, hatch: 0, hatchHits: 0,
+        fish: { x: entranceX, y: fishStart, hp: tuning.player_health, vx: 0, vy: 0, facing: 1, angle: Math.PI / 2 },
+        enemies, shark,
+        lamps: lampFixtures().map(lamp => ({ ...lamp })),
+        kelp: plantedKelp(),
+        shots: [], bursts: [], dashAt: 0, shotAt: 0
+      };
+      if (!rootSolids) kelpRuns.add(room.cave);
+      warmEntrance(true);
+      warmCaveArt();
+      game.paintNext(game.warmKelpFish);
+    }
+
+    function revisit(room) {
+      setup(room, {});
+      const run = room.cave;
+      Object.assign(run, { revisit: true, phase: 'play', chamber: 8, camera: exitX, cameraY: exitY, zoom: 1,
+        hatchHits: 3, slammed: true, enemies: [], talks: [], shark: {} });
+      Object.assign(run.fish, { x: mapWidth - 90, y: door.y, angle: Math.PI, facing: -1 });
+    }
+
+    // Both mechanics use the same sea, with the hatch at the center of its floor.
+    function seaOffsets() {
+      const sea = game.airshipSea();
+      return { sea, ox: sea.mouth - entranceX, oy: sea.floor - (hatchY - 24) };
+    }
+
+    function seaEntry(room, entry) {
+      const { sea, ox, oy } = seaOffsets();
+      const run = room.cave;
+      if (!run || run.finalLamp) return;
+      const x = clamp(entry.x, 46, sea.width - 46);
+      const cameraX = entry.camera.x + x - entry.x;
+      Object.assign(run.fish, { x: x - ox, y: entry.y - oy, angle: entry.angle, facing: entry.facing,
+        vx: entry.vx ?? 0, vy: entry.vy ?? 0 });
+      Object.assign(run, { camera: cameraX - ox, cameraY: entry.camera.y - oy, time: entry.time,
+        elapsed: 0, zoom: 1, waveOffset: entry.waveOffset ?? 0, seaSplash: entry.splash });
+      if (entry.fromHatch) {
+        run.phase = 'hatch';
+        run.hatchHits = 3;
+        run.slammed = true;
+        return;
+      }
+      run.phase = 'dive-lead';
+      run.diveLead = {
+        x: run.fish.x, y: run.fish.y, cx: run.camera, cy: run.cameraY,
+        duration: Math.max(1.25, (fishStart - run.fish.y) / 410)
+      };
+    }
+
+    const isChasing = run => run?.phase === 'dive-lead' || run?.phase === 'intro';
+
+    function leaveChaseBubbles(run) {
+      run.chaseBubbles ??= [];
+      run.chaseBubbles = run.chaseBubbles.filter(bubble => run.time - bubble.at < 1.4);
+      if (run.time < (run.nextChaseBubble ?? 0)) return;
+      run.chaseBubbles.push({ x: run.fish.x, y: run.fish.y - 34, at: run.time, radius: rand(2.3, 5) });
+      run.nextChaseBubble = run.time + rand(0.42, 0.65);
+    }
+
+    function diveLead(run, dt) {
+      const { fish, diveLead: start } = run;
+      const t = clamp(run.elapsed / start.duration, 0, 1);
+      const settle = smooth(t);
+      const x = lerp(start.x, entranceX, settle);
+      const y = lerp(start.y, fishStart, t);
+      turn(fish, Math.atan2(y - fish.y, x - fish.x), dt, 12);
+      fish.facing = 1;
+      fish.x = x;
+      fish.y = y;
+      leaveChaseBubbles(run);
+      run.zoom = lerp(1, 0.51, settle);
+      run.camera = x - lerp(start.x - start.cx, entranceX, settle);
+      run.cameraY = y - lerp(start.y - start.cy, 100, settle);
+      if (t === 1) {
+        fish.angle = Math.PI / 2;
+        run.phase = 'intro';
+        run.elapsed = 0;
+      }
+      return { x: (entranceX * (1 - run.zoom) + (x - run.camera) * run.zoom) * game.view.w / width,
+        y: (y - run.cameraY) * run.zoom * game.view.h / height,
+        facing: fish.facing, positioned: true, len: fishLength * game.view.w / width };
+    }
+
+    function finishSeaPassage(room, run) {
+      const { ox, oy } = seaOffsets();
+      const dx = entranceX - shaftX + ox;
+      const dy = hatchY - upperHatchY + oy;
+      game.returnToSea(room, {
+        x: run.fish.x + dx, y: run.fish.y + dy, angle: run.fish.angle, facing: run.fish.facing,
+        vy: -160, time: run.time, waveOffset: run.waveOffset,
+        camera: { x: run.camera + dx, y: run.cameraY + dy },
+        floorPaint: (ctx, camera, w, h) => paintEntrance(ctx, dx, dy, camera.x, w, camera.y, h)
+      });
+    }
+
+    function inside(x, y, points) {
+      let hit = false;
+      for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        const [ax, ay] = points[i], [bx, by] = points[j];
+        if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) hit = !hit;
+      }
+      return hit;
+    }
+
+    function rocksIn(left, top, right, bottom, rooms = chamberWalls) {
+      const first = roomAt({ x: left, y: top });
+      const last = roomAt({ x: right, y: bottom });
+      if (first === last) return rooms[first];
+      const walls = [];
+      for (let row = Math.floor(first / 3); row <= Math.floor(last / 3); row++) {
+        for (let column = first % 3; column <= last % 3; column++) {
+          walls.push(...rooms[row * 3 + column]);
+        }
+      }
+      return walls;
+    }
+
+    function nearestWall(x, y, range) {
+      let nearest = null;
+      let best = range ** 2;
+      const left = x - range, right = x + range, top = y - range, bottom = y + range;
+      for (const edge of rocksIn(left, top, right, bottom, wallEdges)) {
+        if (!edge.length || edge.left > right || edge.right < left || edge.top > bottom || edge.bottom < top) continue;
+        const t = clamp(((x - edge.x) * edge.dx + (y - edge.y) * edge.dy) / edge.length, 0, 1);
+        const nx = x - (edge.x + edge.dx * t), ny = y - (edge.y + edge.dy * t);
+        const d = nx * nx + ny * ny;
+        if (d >= best) continue;
+        best = d;
+        nearest = { nx, ny, d };
+      }
+      return nearest;
+    }
+
+    function blocked(x, y, r) {
+      if (x < r || x > mapWidth - 8 - r || y > mapHeight - r) return true;
+      if (y < 0 && (x < hatchX + r || x > hatchX + hatchWidth - r || y < hatchY)) return true;
+      return containsSolid(wallSolids[roomAt({ x, y })], x, y) || !!nearestWall(x, y, r);
+    }
+
+    const rayCellSize = 112;
+    const rayColumns = Math.floor(mapWidth / rayCellSize) + 1;
+    const rayRows = Math.floor(mapHeight / rayCellSize) + 1;
+    const rayCells = Array.from({ length: rayColumns * rayRows }, () => []);
+    for (const edge of wallEdges.flat()) {
+      const firstRow = Math.floor(edge.top / rayCellSize), lastRow = Math.floor(edge.bottom / rayCellSize);
+      const firstCol = Math.floor(edge.left / rayCellSize), lastCol = Math.floor(edge.right / rayCellSize);
+      for (let row = firstRow; row <= lastRow; row++) {
+        for (let column = firstCol; column <= lastCol; column++) rayCells[row * rayColumns + column].push(edge);
+      }
+    }
+
+    // Walk only cells reached by the ray, stopping at the first wall face.
+    function ray(x, y, dx, dy, length) {
+      let column = Math.floor(x / rayCellSize), row = Math.floor(y / rayCellSize), stop = length;
+      const stepX = Math.sign(dx), stepY = Math.sign(dy);
+      const deltaX = stepX ? rayCellSize / Math.abs(dx) : Infinity;
+      const deltaY = stepY ? rayCellSize / Math.abs(dy) : Infinity;
+      let nextX = stepX ? ((column + (stepX > 0 ? 1 : 0)) * rayCellSize - x) / dx : Infinity;
+      let nextY = stepY ? ((row + (stepY > 0 ? 1 : 0)) * rayCellSize - y) / dy : Infinity;
+      for (;;) {
+        if (column >= 0 && column < rayColumns && row >= 0 && row < rayRows) {
+          for (const edge of rayCells[row * rayColumns + column]) {
+            const cross = dx * edge.dy - dy * edge.dx;
+            if (Math.abs(cross) < 1e-8) continue;
+            const px = edge.x - x, py = edge.y - y;
+            const t = (px * edge.dy - py * edge.dx) / cross;
+            if (t < 0 || t >= stop) continue;
+            const u = (px * dy - py * dx) / cross;
+            if (u >= 0 && u <= 1) stop = t;
+          }
+        }
+        if (Math.min(nextX, nextY) > stop) return stop;
+        if (nextX < nextY) {
+          column += stepX;
+          nextX += deltaX;
+        } else {
+          row += stepY;
+          nextY += deltaY;
+        }
+      }
+    }
+
+    function rayThrough(x, y, dx, dy, length, outlines, closed = true) {
+      let stop = length;
+      for (const poly of outlines) {
+        for (let i = 0; i < poly.length - (closed ? 0 : 1); i++) {
+          const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length];
+          const ex = bx - ax, ey = by - ay;
+          const cross = dx * ey - dy * ex;
+          if (Math.abs(cross) < 1e-8) continue;
+          const px = ax - x, py = ay - y;
+          const t = (px * ey - py * ex) / cross;
+          const u = (px * dy - py * dx) / cross;
+          if (t >= 0 && t < stop && u >= 0 && u <= 1) stop = t;
+        }
+      }
+      return stop;
+    }
+
+    function makeLamp(x, y, dx, dy, radius) {
+      [dx, dy] = unit(dx, dy);
+      const reach = ray(x, y, dx, dy, radius) + 4;
+      const mountX = x + dx * reach, mountY = y + dy * reach;
+      const ropeX = Math.abs(dx) < 0.1 ? mountX : mountX - Math.sign(dx) * 23;
+      if (ropeX !== mountX) {
+        const room = roomAt({ x, y });
+        const baseY = Math.max(y, mountY + 63);
+        const hanging = [0, 14, 28].flatMap(drop => [13, 22, 30].map(offset =>
+          ({ x: ropeX - Math.sign(dx) * offset, y: baseY + drop })))
+          .find(point => roomAt(point) === room && !blocked(point.x, point.y, 21));
+        if (hanging) ({ x, y } = hanging);
+      }
+      return { x, y, radius, hp: 10, mountX, mountY, ropeX };
+    }
+
+    let caveFixtures;
+    function lampFixtures() {
+      return caveFixtures ??= roomPlans.flatMap((plan, index) =>
+        plan.lamps.map(([x, y, dx = 0, dy = -1]) =>
+          makeLamp(...globalPoint(index, [x, y]), dx, dy, 310)));
+    }
+
+    function canSee(a, b) {
+      const [dx, dy] = unit(b.x - a.x, b.y - a.y);
+      const d = distance(a, b);
+      return ray(a.x, a.y, dx, dy, d) >= d - 1;
+    }
+
+    const slideAngles = [Math.PI / 8, Math.PI / 4, 3 * Math.PI / 8, 7 * Math.PI / 16]
+      .flatMap(angle => [-angle, angle]);
+
+    function move(actor, dx, dy, radius, stopOnImpact = false, obstructed = blocked, impact) {
+      const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 7));
+      const sx = dx / steps, sy = dy / steps;
+      const heading = Math.atan2(sy, sx);
+      for (let i = 0; i < steps; i++) {
+        const { x, y } = actor;
+        if (!obstructed(x + sx, y + sy, radius)) {
+          actor.x += sx;
+          actor.y += sy;
+          continue;
+        }
+
+        // Reach the contact first. A tangent measured before contact can point
+        // into the next face at a bevel or around a doorway corner.
+        let clear = 0, blockedAt = 1;
+        for (let j = 0; j < 7; j++) {
+          const fraction = (clear + blockedAt) / 2;
+          if (obstructed(x + sx * fraction, y + sy * fraction, radius)) blockedAt = fraction;
+          else clear = fraction;
+        }
+        actor.x += sx * clear;
+        actor.y += sy * clear;
+        const wall = nearestWall(actor.x, actor.y, radius + 0.4);
+        const [nx, ny] = wall?.d ? unit(wall.nx, wall.ny) : unit(-sx, -sy);
+        if (impact && !impact.normal) impact.normal = [nx, ny];
+
+        const rx = sx * (1 - clear), ry = sy * (1 - clear);
+        const tryDirection = (tx, ty) => {
+          const projected = rx * tx + ry * ty;
+          if (projected <= 0.02) return false;
+          for (const scale of [1, 0.5, 0.25]) {
+            const x = actor.x + tx * projected * scale, y = actor.y + ty * projected * scale;
+            if (obstructed(x, y, radius)) continue;
+            actor.x = x;
+            actor.y = y;
+            return true;
+          }
+          return false;
+        };
+        const side = Math.sign(ry * nx - rx * ny);
+        if (side && tryDirection(-ny * side, nx * side)) continue;
+        if (Math.abs(sx * ny - sy * nx) > 0.05 || !wall) {
+          if (slideAngles.some(angle => tryDirection(Math.cos(heading + angle), Math.sin(heading + angle)))) continue;
+        }
+        if (stopOnImpact) return false;
+        break;
+      }
+      return true;
+    }
+
+    const clearance = foe => foe.kind === 'shark' ? 28 : foe.kind === 'jelly' ? 14 : 17;
+    const heading = (actor, target) => Math.atan2(target.y - actor.y, target.x - actor.x);
+
+    function turn(actor, angle, dt, rate = 8) {
+      const delta = angle - actor.angle;
+      actor.angle += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-rate * dt));
+    }
+
+    function pointSegmentDistance2(px, py, x, y, dx, dy, length) {
+      const t = length ? clamp(((px - x) * dx + (py - y) * dy) / length, 0, 1) : 0;
+      return (px - x - dx * t) ** 2 + (py - y - dy * t) ** 2;
+    }
+
+    function clearPath(from, to, radius) {
+      if (blocked(to.x, to.y, radius)) return false;
+      const { x, y } = from;
+      const dx = to.x - x, dy = to.y - y;
+      const length = dx * dx + dy * dy;
+      if (!length) return true;
+      const left = Math.min(x, to.x) - radius, right = Math.max(x, to.x) + radius;
+      const top = Math.min(y, to.y) - radius, bottom = Math.max(y, to.y) + radius;
+      const limit = radius * radius;
+      for (const edge of rocksIn(left, top, right, bottom, wallEdges)) {
+        if (!edge.length || edge.left > right || edge.right < left || edge.top > bottom || edge.bottom < top) continue;
+        const px = edge.x - x, py = edge.y - y;
+        const cross = dx * edge.dy - dy * edge.dx;
+        if (cross) {
+          const t = (px * edge.dy - py * edge.dx) / cross;
+          const u = (px * dy - py * dx) / cross;
+          if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return false;
+        }
+        if (pointSegmentDistance2(edge.x, edge.y, x, y, dx, dy, length) < limit ||
+            pointSegmentDistance2(edge.x + edge.dx, edge.y + edge.dy, x, y, dx, dy, length) < limit ||
+            pointSegmentDistance2(x, y, edge.x, edge.y, edge.dx, edge.dy, edge.length) < limit ||
+            pointSegmentDistance2(to.x, to.y, edge.x, edge.y, edge.dx, edge.dy, edge.length) < limit) return false;
+      }
+      return true;
+    }
+
+    function staticNav(radius) {
+      const graph = navPoints.map(() => []);
+      const neighbors = navRooms.map(rooms => new Set(rooms.flatMap(room => [
+        room, ...doorways.filter(door => door.a === room || door.b === room).map(door => door.a === room ? door.b : door.a)
+      ])));
+      for (let a = 0; a < navPoints.length; a++) {
+        const from = navPoints[a];
+        if (blocked(from.x, from.y, radius)) continue;
+        for (let b = a + 1; b < navPoints.length; b++) {
+          if (!navRooms[b].some(room => neighbors[a].has(room))) continue;
+          const clear = clearPath(from, navPoints[b], radius);
+          graph[a].push([b, clear]);
+          graph[b].push([a, clear]);
+        }
+      }
+      return graph;
+    }
+
+    function navClear(from, to, radius) {
+      const a = navIndex.get(from), b = navIndex.get(to);
+      if (a === undefined || b === undefined) return clearPath(from, to, radius);
+      let graph = navEdges.get(radius);
+      if (!graph) {
+        graph = navPoints.map(() => new Map());
+        navEdges.set(radius, graph);
+      }
+      if (!graph[a].has(b)) {
+        const clear = !blocked(from.x, from.y, radius) && clearPath(from, to, radius);
+        graph[a].set(b, clear);
+        graph[b].set(a, clear);
+      }
+      return graph[a].get(b);
+    }
+
+    function nextLeg(actor, target, radius) {
+      const current = roomAt(actor), destination = roomAt(target);
+      const nodes = [actor, ...navigation[current]];
+      if (current !== destination) {
+        const position = roomOrder.indexOf(current);
+        const next = roomOrder[position + Math.sign(roomOrder.indexOf(destination) - position)];
+        const gap = doorsByRoom[current].find(link => link.a === next || link.b === next);
+        const origin = gap.horizontal ? roomX(next) : roomY(next);
+        const center = doorCenters[doorways.indexOf(gap)];
+        const shift = origin === gap.edge ? 48 : -48;
+        const across = navigation[next].find(point => point.x === center.x + (gap.horizontal ? shift : 0) &&
+          point.y === center.y + (gap.horizontal ? 0 : shift));
+        nodes.push(center, across);
+        if (next === destination) nodes.push(...navigation[next]);
+        else target = across;
+      }
+      nodes.push(target);
+      const costs = nodes.map(() => Infinity);
+      const first = [];
+      const visited = new Set();
+      costs[0] = 0;
+      let nearest = actor;
+      let nearestLeg = actor;
+      while (visited.size < nodes.length) {
+        let index = -1;
+        for (let i = 0; i < nodes.length; i++) {
+          if (!visited.has(i) && costs[i] < (index === -1 ? Infinity : costs[index])) index = i;
+        }
+        if (index === -1) break;
+        const point = nodes[index];
+        if (point === target) return first[index];
+        if (distance(point, target) < distance(nearest, target)) {
+          nearest = point;
+          nearestLeg = first[index];
+        }
+        visited.add(index);
+        for (let i = 1; i < nodes.length; i++) {
+          if (visited.has(i)) continue;
+          const cost = costs[index] + distance(point, nodes[i]);
+          if (cost < costs[i] && navClear(point, nodes[i], radius)) {
+            costs[i] = cost;
+            first[i] = index === 0 ? nodes[i] : first[index];
+          }
+        }
+      }
+      return nearestLeg;
+    }
+
+    function approach(actor, target, speed, dt) {
+      const radius = clearance(actor);
+      actor.navRetry = Math.max(0, (actor.navRetry ?? 0) - dt);
+      if (!clearPath(actor, target, radius)) {
+        const moved = !actor.navTarget || roomAt(target) !== roomAt(actor.navTarget) || distance(target, actor.navTarget) >= 42;
+        const stuck = actor.navLeg === actor;
+        if (moved || !actor.navLeg || (stuck ? !actor.navRetry
+          : distance(actor, actor.navLeg) < 1 || !clearPath(actor, actor.navLeg, radius))) {
+          actor.navLeg = nextLeg(actor, target, radius);
+          actor.navTarget = { x: target.x, y: target.y };
+          actor.navRetry = 0.15;
+        }
+        target = actor.navLeg;
+      } else {
+        actor.navLeg = null;
+      }
+      if (distance(actor, target) < 0.1) return;
+      const angle = heading(actor, target);
+      turn(actor, angle, dt);
+      const travel = Math.min(speed * dt, distance(actor, target));
+      move(actor, Math.cos(angle) * travel, Math.sin(angle) * travel, radius);
+    }
+
+    function lookAround(run, foe, stop, dt) {
+      const progress = clamp((run.time - stop.start) / (stop.end - stop.start), 0, 1);
+      turn(foe, stop.angle + Math.sin(smooth(progress) * Math.PI * 2) * 0.52, dt, 1.8);
+      return progress >= 1;
+    }
+
+    function pause(run, foe, duration) {
+      return { start: run.time, end: run.time + duration, angle: foe.angle };
+    }
+
+    function patrol(run, foe, dt) {
+      if (foe.stop) {
+        if (!lookAround(run, foe, foe.stop, dt)) return;
+        foe.stop = null;
+        if (foe.waypoint === 0 || foe.waypoint === foe.route.length - 1) foe.routeStep *= -1;
+        foe.waypoint += foe.routeStep;
+        foe.patrolSpeed = 0;
+      }
+      const target = foe.route[foe.waypoint];
+      const remaining = distance(foe, target);
+      const speed = foe.kind === 'shark' ? 108 : 143;
+      const wanted = speed * clamp(remaining / 85, 0.12, 1);
+      foe.patrolSpeed = lerp(foe.patrolSpeed ?? 0, wanted, 1 - Math.exp(-3 * dt));
+      approach(foe, target, foe.patrolSpeed, dt);
+      if (distance(foe, target) <= 0.5) {
+        if (foe.patrolTurns?.includes(foe.waypoint)) foe.waypoint += foe.routeStep;
+        else foe.stop = pause(run, foe, rand(1.8, 2));
+      }
+    }
+
+    function nearSegment(target, x, y, bx, by, radius) {
+      const dx = bx - x, dy = by - y;
+      const t = clamp(((target.x - x) * dx + (target.y - y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
+      return Math.hypot(target.x - x - t * dx, target.y - y - t * dy) <= radius;
+    }
+
+    const unlitRange = foe => foe.kind === 'jelly' ? 80 : 230;
+    const closeRange = (run, foe) => unlitRange(foe) * run.tuning.sight_range;
+
+    function visionRange(run, foe) {
+      const lit = run.lamps.some(lamp => lamp.hp > 0 && distance(foe, lamp) < lamp.radius && canSee(foe, lamp));
+      return lit ? (foe.kind === 'jelly' ? 225 : width) * run.tuning.sight_range : closeRange(run, foe);
+    }
+
+    const visionHalfAngle = foe => foe.awareness ? 1.04 : 0.52;
+    const bodyLength = foe => foe.kind === 'shark' ? 3 * fishLength : foe.kind === 'jelly' ? 50 : swordLength;
+
+    function seesFish(run, foe) {
+      const fish = run.fish;
+      const acrossRooms = roomAt(fish) !== roomAt(foe);
+      if (acrossRooms && !foe.tracking) return false;
+      const d = distance(foe, fish);
+      const nearby = Math.min(110, bodyLength(foe) / 2 + 32);
+      if (fish.hidden && d > nearby) return false;
+      const facing = foe.kind === 'jelly' || Math.cos(heading(foe, fish) - foe.angle) >= Math.cos(visionHalfAngle(foe));
+      return (facing || (foe.tracking && !fish.hidden)) &&
+        (acrossRooms || d <= visionRange(run, foe)) && canSee(foe, fish);
+    }
+
+    function observeFish(run, foe) {
+      const fish = run.fish;
+      const visible = seesFish(run, foe);
+      const wasTracking = foe.tracking;
+      foe.tracking = visible;
+      if (!visible) {
+        if (wasTracking && foe.lastSeen) {
+          foe.awareness = 'suspicious';
+          foe.search = { target: foe.lastSeen, until: run.time + 5 };
+        }
+        return false;
+      }
+      foe.lastSeen = { x: fish.x, y: fish.y };
+      if (distance(foe, fish) <= closeRange(run, foe)) {
+        if (foe.awareness !== 'alarmed') {
+          foe.next = Math.max(foe.next, run.time + (foe.kind === 'shark' ? 0 : 0.18));
+          if (foe !== run.shark) run.alarmedEnemies = true;
+        }
+        foe.awareness = 'alarmed';
+        foe.search = foe.investigate = null;
+      } else if (foe.awareness !== 'alarmed') {
+        foe.awareness = 'suspicious';
+        foe.search ??= { target: foe.lastSeen, until: run.time + 5 };
+      }
+      return true;
+    }
+
+    function markDashSight(run, dash) {
+      for (const talk of run.talks) {
+        if (talk.active) interruptTalk(run, talk);
+      }
+      for (const foe of run.enemies) {
+        if (foe.hp && !foe.talk?.active && observeFish(run, foe)) dash.spotted.add(foe);
+      }
+    }
+
+    function investigate(run, foe, target, turnFirst = false) {
+      if (foe.kind === 'shark' && foe.attack) return;
+      if (foe.tracking && !seesFish(run, foe)) foe.tracking = false;
+      if (foe.awareness === 'alarmed' && foe.tracking) return;
+      foe.awareness = 'suspicious';
+      foe.lastSeen = foe.search = null;
+      const travel = foe.kind === 'jelly' ? distance(foe, target) / run.tuning.jelly_speed : 0;
+      foe.investigate = { target, until: run.time + 5 + travel, faceUntil: run.time + (turnFirst ? 0.42 : 0) };
+      if (!committedAttack(foe) && foe.attack?.kind !== 'grab' && !(foe === run.shark && tailPrompt(run))) foe.attack = null;
+    }
+
+    function burst(run, x, y, color) {
+      run.bursts.push({ x, y, color, at: run.time, particles: Array.from({ length: 18 }, () => ({
+        vx: rand(-125, 125), vy: rand(-90, 90), r: rand(2, 8)
+      })) });
+    }
+
+    function bloodSplatter(run, x, y, origin) {
+      const angle = heading(origin, { x, y });
+      const drops = Array.from({ length: 23 }, () => {
+        const direction = angle + rand(-1.15, 1.15) + (rand(0, 1) < 0.28 ? Math.PI : 0);
+        const speed = rand(35, 210);
+        return { vx: Math.cos(direction) * speed, vy: Math.sin(direction) * speed,
+          r: rand(1.4, 5.2), shade: rand(0, 1) < 0.3 ? '#d24b61' : '#831f39' };
+      });
+      run.bursts.push({ x, y, at: run.time, blood: true, particles: drops });
+    }
+
+    function hurtFish(run, amount, scale = run.tuning.enemy_damage) {
+      const fish = run.fish;
+      amount *= scale;
+      run.stats.damageTaken += Math.min(fish.hp, amount);
+      fish.hp = Math.max(0, fish.hp - amount);
+      fish.hurt = run.time + 0.22;
+      game.sound()?.thump?.(0.85);
+      if (!fish.hp) run.phase = 'failed';
+    }
+
+    function hitLamp(run, lamp, amount) {
+      lamp.hp = Math.max(0, lamp.hp - game.playerDamage(amount));
+      if (lamp.hp) return;
+      run.lightRevision = (run.lightRevision ?? 0) + 1;
+      lamp.brokenAt = run.time;
+      lamp.breakTilt = lampTilt(lamp, run.time);
+      lamp.shards = lampPieces().map((image, i) => ({
+        image, vx: Math.cos(i * Math.PI / 3) * rand(35, 85),
+        vy: Math.sin(i * Math.PI / 3) * rand(30, 70), spin: rand(-4, 4)
+      }));
+      burst(run, lamp.x, lamp.y, '#f4c68c');
+      game.sound()?.shatter(0.5);
+      for (const foe of run.enemies) {
+        if (foe.hp && roomAt(foe) === roomAt(lamp) && distance(foe, lamp) < 590) investigate(run, foe, lamp);
+      }
+    }
+
+    function hitEnemy(run, foe, amount, slash, origin) {
+      const damage = Math.min(foe.hp, game.playerDamage(amount));
+      foe.hp -= damage;
+      run.stats.damageDealt += damage;
+      if (damage > 0 && !foe.hp) run.stats.enemiesKilled++;
+      foe.hurt = run.time + 0.23;
+      if (slash) game.sound()?.swordSlash?.(0.95);
+      else game.sound()?.combatHit?.(0.6);
+      if (slash && damage > 0) bloodSplatter(run, foe.x, foe.y, origin);
+      if (foe.hp) {
+        if (!seesFish(run, foe)) investigate(run, foe, origin, true);
+        return;
+      }
+      if (slash && (foe.kind === 'swordfish' || foe.kind === 'jelly')) {
+        foe.cut = captureCut(foe, run.time);
+      } else if (foe.kind === 'jelly' || foe.kind === 'swordfish') {
+        foe.fall = { at: run.time, angle: foe.angle, bank: foe.bank ?? Math.sign(Math.cos(foe.angle)) };
+      }
+      foe.attack = null;
+      if (foe === run.shark) {
+        run.phase = 'warp';
+        run.elapsed = 0;
+        run.visionShot = { x: (run.fish.x + foe.x) / 2, y: (run.fish.y + foe.y) / 2 };
+        foe.corpseFacing = Math.cos(foe.angle) < 0 ? -1 : 1;
+      }
+    }
+
+    function tailPrompt(run) {
+      const spin = run.shark.attack;
+      return spin?.kind === 'tail' && !spin.swung && spin.caught ? spin : null;
+    }
+
+    function action(room, key) {
+      const run = room.cave;
+      if (run.phase === 'vision' && key === ' ') {
+        const line = visionLineAt(run.elapsed);
+        if (line < 0 || run.elapsed >= speechEnd()) return true;
+        if (line < dialogue.length - 2) run.closingLine = { index: line, at: run.time };
+        else run.closingLine = null;
+        run.elapsed = line === dialogue.length - 1 ? speechEnd() : visionPause + (line + 1) * lineDuration;
+        return true;
+      }
+      const tail = tailPrompt(run);
+      if (tail && (key.length === 1 || key.startsWith('Arrow'))) {
+        if (tail.answerTime === undefined) {
+          const t = clamp((run.time - tail.at) / tailImpact, 0, 1);
+          tail.answerTime = t;
+          tail.flashAt = run.time;
+          tail.dodged = key === tail.key && Math.abs(lerp(82, 22, t) - 29) <= 7;
+        }
+        return true;
+      }
+      if (!['hatch', 'play', 'unlock', 'exit-open'].includes(run.phase)) return false;
+      if (key !== ' ' || document.activeElement?.matches('button, a')) return false;
+      if (run.fish.breach || run.time < run.dashAt || run.fish.dodge?.until > run.time || run.shark.attack?.kind === 'grab') return true;
+      const [mx, my] = game.keyDir();
+      const fish = run.fish;
+      const aim = game.aim;
+      const [dx, dy] = mx || my ? [mx, my] : aim.inside
+        ? unit(run.camera + aim.x * width / game.view.w - fish.x,
+          run.cameraY + aim.y * height / game.view.h - fish.y)
+        : run.phase === 'hatch' ? [0, 1] : [fish.facing, 0];
+      fish.dash = { dx, dy, until: run.time + 0.28, hit: new Set(), spotted: new Set(), trail: [] };
+      run.dashAt = run.time + 0.75;
+      game.sound()?.bubble(0.9);
+      return true;
+    }
+
+    function tap(room, x, y) {
+      const run = room.cave;
+      if (run.phase !== 'play' || tailPrompt(run) || run.fish.dodge?.until > run.time || run.time < run.shotAt || run.shark.attack?.kind === 'grab') return;
+      const fish = run.fish;
+      const [dx, dy] = unit(run.camera + x * width / game.view.w - fish.x, run.cameraY + y * height / game.view.h - fish.y);
+      run.shots.push({ x: fish.x, y: fish.y, dx, dy, age: 0, origin: { x: fish.x, y: fish.y } });
+      run.shotAt = run.time + run.tuning.bubble_interval;
+      game.sound()?.bubble(0.45);
+    }
+
+    function shots(run, dt) {
+      for (const shot of run.shots) {
+        const travel = run.tuning.bubble_speed * dt;
+        const stop = run.finalLamp ? travel : ray(shot.x, shot.y, shot.dx, shot.dy, travel);
+        let impact = stop;
+        let target;
+        for (const candidate of [...run.enemies, ...run.lamps]) {
+          if (!candidate.hp) continue;
+          const radius = candidate.kind === 'shark' ? 66 : 24;
+          const dx = candidate.x - shot.x, dy = candidate.y - shot.y;
+          const forward = dx * shot.dx + dy * shot.dy;
+          const across = dx * shot.dy - dy * shot.dx;
+          if (Math.abs(across) > radius) continue;
+          const half = Math.sqrt(radius ** 2 - across ** 2);
+          const near = Math.max(0, forward - half);
+          if (forward + half >= 0 && near <= impact && (run.finalLamp || canSee(shot, candidate))) {
+            impact = near;
+            target = candidate;
+          }
+        }
+        if (target?.kind) hitEnemy(run, target, run.tuning.bubble_damage, false, shot.origin);
+        else if (target) hitLamp(run, target, run.tuning.bubble_damage);
+        shot.spent = !!target || stop < travel;
+        shot.x += shot.dx * impact;
+        shot.y += shot.dy * impact;
+        shot.age += dt;
+        if (run.phase !== 'play') break;
+      }
+      run.shots = run.shots.filter(shot => !shot.spent && shot.age < 1.7 && (!run.finalLamp || insideLampRoom(shot.x, shot.y, 0)));
+    }
+
+    function insideLampRoom(x, y, radius) {
+      const wall = game.border() * width / game.view.w;
+      const top = game.borderTop() * height / game.view.h;
+      const floor = game.border() * height / game.view.h;
+      const leftGap = Math.abs(y - height / 2) < tunnelHalfHeight() - radius;
+      return y >= top + radius && y <= height - floor - radius &&
+        x <= width - wall - radius && x >= (leftGap ? 0 : wall + radius);
+    }
+
+    const inKelp = (x, y) => kelpBeds.some(([left, right, base]) =>
+      x > left && x < right && y > base - 150 && y < base + 23);
+
+    function swim(run, dt, [dx, dy]) {
+      const fish = run.fish;
+      if (run.shark.attack?.kind === 'grab' || tailPrompt(run)) return;
+      const dash = fish.dash && fish.dash.until > run.time ? fish.dash : null;
+      const dodge = fish.dodge && fish.dodge.until > run.time ? fish.dodge : null;
+      const motion = dodge || dash;
+      const speed = dodge ? (dodge.speed ?? 850) : dash ? run.tuning.dash_speed : run.tuning.swim_speed;
+      const blend = motion ? 1 : 1 - Math.exp(-11 * dt);
+      const bounce = run.time < (fish.bounceUntil ?? 0);
+      fish.vx = bounce ? fish.vx * Math.exp(-5 * dt) : lerp(fish.vx, (motion?.dx ?? dx) * speed, blend);
+      fish.vy = bounce ? fish.vy * Math.exp(-5 * dt) : lerp(fish.vy, (motion?.dy ?? dy) * speed, blend);
+      if (Math.abs(fish.vx) > 8) fish.facing = Math.sign(fish.vx);
+      if (Math.hypot(fish.vx, fish.vy) > 14) fish.angle = Math.atan2(fish.vy, fish.vx);
+      const x = fish.x, y = fish.y;
+      const gateClosed = !run.revisit && run.phase !== 'exit-open';
+      const attackDash = dash && !dodge && run.phase === 'play' ? dash : null;
+      if (attackDash) markDashSight(run, attackDash);
+      const obstructed = (px, py, radius) => run.finalLamp ? !insideLampRoom(px, py, radius)
+        : blocked(px, py, radius) || (gateClosed && py >= exitY && px + fishLength * 0.46 > door.x);
+      const impact = dash && !dodge ? {} : null;
+      const free = move(fish, fish.vx * dt, fish.vy * dt, 17, !!impact, obstructed, impact);
+      fish.hidden = !run.finalLamp && inKelp(fish.x, fish.y);
+      if (impact?.normal) {
+        const [nx, ny] = impact.normal;
+        const inward = fish.vx * nx + fish.vy * ny;
+        const kelpImpact = !run.finalLamp && (fish.hidden || inKelp(x, y));
+        if (kelpImpact && inward < -35) {
+          const recoil = Math.min(-inward * 0.14, 115);
+          fish.vx = (fish.vx - inward * nx) * 0.66 + recoil * nx;
+          fish.vy = (fish.vy - inward * ny) * 0.66 + recoil * ny;
+          fish.dash = null;
+          fish.bounceUntil = run.time + 0.12;
+          game.sound()?.thump?.(0.4);
+        } else if (!free && !kelpImpact && game.rebound(fish, nx, ny)) fish.bounceUntil = run.time + 0.24;
+      }
+      if (!attackDash) return;
+      if (run.awaitingKey && Math.hypot(fish.x - x, fish.y - y) > 0.1) {
+        const shark = run.shark;
+        const corpse = floatingShark(run);
+        if (nearSegment(corpse, x, y, fish.x, fish.y, 68) && canSee(fish, corpse)) {
+          shark.cut = captureCut(corpse, run.time);
+          shark.cut.y = corpse.y;
+          run.awaitingKey = false;
+          run.keyPickup = { x: corpse.x, y: corpse.y, age: 0 };
+          bloodSplatter(run, corpse.x, corpse.y, { x, y });
+          game.sound()?.swordSlash?.(0.95);
+        }
+      }
+      markDashSight(run, attackDash);
+      for (const target of [...run.enemies, ...run.lamps]) {
+        if (target.hp <= 0 || dash.hit.has(target) ||
+            !nearSegment(target, x, y, fish.x, fish.y, target.kind === 'shark' ? 66 : 33) ||
+            (!run.finalLamp && !canSee(fish, target))) continue;
+        dash.hit.add(target);
+        if (target.kind) hitEnemy(run, target, dash.spotted.has(target) ? run.tuning.spotted_dash_damage : run.tuning.unseen_dash_damage, true, { x, y });
+        else hitLamp(run, target, run.tuning.unseen_dash_damage);
+        if (run.phase !== 'play') break;
+      }
+    }
+
+    function finishAttack(run, foe) {
+      foe.attack = null;
+      foe.next = run.time + (foe.kind === 'shark' ? rand(3, 6) : rand(1.1, 1.7)) * run.tuning.enemy_attack_interval;
+    }
+
+    function committedAttack(foe) {
+      return ['lunge-approach', 'charge', 'recoil'].includes(foe.attack?.kind) && foe.kind === 'swordfish';
+    }
+
+    function beginCharge(run, foe, attack, target) {
+      if (foe.kind === 'swordfish') {
+        attack.target = { x: target.x, y: target.y };
+        let angle = heading(foe, target);
+        // Choose a clear runway facing the locked target, including when a corner cuts across the direct line.
+        const start = distance(foe, target) <= swordLength && clearPath(foe, target, clearance(foe));
+        if (!start) {
+          let best = Infinity;
+          for (const offset of [0, -0.35, 0.35, -0.7, 0.7, -1.15, 1.15, -1.57, 1.57, Math.PI]) {
+            const direction = heading(foe, target) + offset;
+            const runway = { x: target.x - Math.cos(direction) * swordLength,
+              y: target.y - Math.sin(direction) * swordLength };
+            if (!clearPath(runway, target, clearance(foe))) continue;
+            const first = nextLeg(foe, runway, clearance(foe));
+            if (first === foe) continue;
+            const cost = distance(foe, runway) + (first === runway ? 0 : 160) + 60 * Math.abs(offset);
+            if (cost >= best) continue;
+            best = cost;
+            attack.runway = runway;
+            angle = direction;
+          }
+          if (attack.runway) {
+            attack.kind = 'lunge-approach';
+            attack.at = run.time;
+            return;
+          }
+        }
+        launchLunge(run, foe, attack, angle);
+        return;
+      }
+      attack.dx = Math.cos(foe.angle);
+      attack.dy = Math.sin(foe.angle);
+      attack.remaining = clamp(distance(target, foe), 65, 640);
+      attack.at = run.time;
+      attack.kind = 'charge';
+    }
+
+    function launchLunge(run, foe, attack, angle) {
+      foe.angle = angle;
+      attack.dx = Math.cos(angle);
+      attack.dy = Math.sin(angle);
+      attack.remaining = distance(foe, attack.target) + swordLength;
+      attack.at = run.time;
+      attack.kind = 'charge';
+    }
+
+    function rebound(run, foe, attack) {
+      const radius = clearance(foe);
+      attack.kind = 'recoil';
+      attack.at = run.time;
+      attack.dx *= -1;
+      attack.dy *= -1;
+      burst(run, foe.x - attack.dx * radius, foe.y - attack.dy * radius, '#988680');
+    }
+
+    function attack(run, foe, dt) {
+      const fish = run.fish;
+      const moveState = foe.attack;
+      const age = run.time - moveState.at;
+      if (moveState.kind === 'windup') {
+        const duration = 2;
+        const target = foe.tracking ? fish : foe.lastSeen;
+        if (!target) { finishAttack(run, foe); return; }
+        if (distance(foe, target) > 16) turn(foe, heading(foe, target), dt, 10);
+        moveState.coil = smooth(clamp(age / duration, 0, 1));
+        const retreat = 20 * Math.sin(Math.PI * clamp(age / duration, 0, 1));
+        move(foe, -Math.cos(foe.angle) * retreat * dt, -Math.sin(foe.angle) * retreat * dt, clearance(foe));
+        if (age >= duration) {
+          beginCharge(run, foe, moveState, target);
+        }
+        return;
+      }
+      if (moveState.kind === 'lunge-approach') {
+        const remaining = distance(foe, moveState.runway);
+        approach(foe, moveState.runway, 455, dt);
+        if (distance(foe, moveState.runway) < 0.8) {
+          launchLunge(run, foe, moveState, heading(foe, moveState.target));
+          dt = Math.max(0, dt - remaining / 455);
+        } else if (age > 3) {
+          const angle = heading(foe, moveState.target);
+          moveState.dx = Math.cos(angle);
+          moveState.dy = Math.sin(angle);
+          rebound(run, foe, moveState);
+          return;
+        } else return;
+      }
+      if (moveState.kind === 'charge') {
+        const sword = foe.kind === 'swordfish';
+        const x = foe.x, y = foe.y;
+        // The tail stroke builds speed before contact. Only ease out in the wake past the target.
+        const coast = Math.sqrt(clamp(moveState.remaining / (swordLength * 0.7), 0, 1));
+        const speed = sword ? lerp(120, lerp(670, 1190, smooth(clamp((run.time - moveState.at) / 0.105, 0, 1))), coast) : 545;
+        const travel = Math.min(moveState.remaining, speed * dt);
+        const clear = move(foe, moveState.dx * travel, moveState.dy * travel, clearance(foe), true);
+        moveState.remaining -= travel;
+        if (!moveState.hit && nearSegment(fish, x, y, foe.x, foe.y, sword ? 40 : 76) && canSee(foe, fish)) {
+          hurtFish(run, sword ? 10 : 8);
+          if (!sword) {
+            game.sound()?.chomp?.();
+            foe.attack = { kind: 'grab', at: run.time, shakes: 0 };
+            return;
+          }
+          moveState.hit = true;
+        }
+        if (!clear) rebound(run, foe, moveState);
+        else if (moveState.remaining <= 0) finishAttack(run, foe);
+        return;
+      }
+      if (moveState.kind === 'recoil') {
+        const speed = 220 * Math.exp(-age * 9);
+        move(foe, moveState.dx * speed * dt, moveState.dy * speed * dt, clearance(foe));
+        if (age > (foe.kind === 'swordfish' ? 0.72 : 0.32)) finishAttack(run, foe);
+        return;
+      }
+      if (moveState.kind === 'grab') {
+        const x = foe.x + Math.cos(foe.angle) * 49;
+        const y = foe.y + Math.sin(foe.angle) * 39 + Math.sin(age * 24) * 11;
+        move(fish, x - fish.x, y - fish.y, 17);
+        if (age >= 0.22 * (moveState.shakes + 1) && moveState.shakes < 4) {
+          moveState.shakes++;
+          game.sound()?.chomp?.();
+          hurtFish(run, 4);
+        }
+        if (age >= 1.12) {
+          fish.dodge = { dx: Math.cos(foe.angle), dy: Math.sin(foe.angle), until: run.time + 0.24 };
+          finishAttack(run, foe);
+        }
+        return;
+      }
+      if (moveState.kind === 'tail-approach') {
+        const target = foe.tracking ? fish : foe.lastSeen;
+        if (!target) { finishAttack(run, foe); return; }
+        approach(foe, target, 410, dt);
+        if (foe.tracking && distance(foe, fish) <= 126) {
+          foe.attack = { kind: 'tail', at: run.time, key: 'wasd'[Math.floor(rand(0, 4))], caught: canSee(foe, fish) };
+          if (foe.attack.caught) {
+            fish.vx = fish.vy = 0;
+            fish.dash = fish.dodge = null;
+          }
+        } else if (age > 1.3) finishAttack(run, foe);
+        return;
+      }
+      if (age >= tailImpact && !moveState.swung) {
+        moveState.swung = true;
+        if (moveState.caught) {
+          const [dx, dy] = unit(fish.x - foe.x || 1, fish.y - foe.y);
+          const dodged = moveState.dodged;
+          if (moveState.answerTime === undefined) {
+            moveState.answerTime = 1;
+            moveState.flashAt = run.time;
+          }
+          fish.dodge = { dx, dy, speed: dodged ? 850 : 620, until: run.time + (dodged ? 0.32 : 0.26) };
+          if (dodged) game.sound()?.bubble(0.7);
+          else hurtFish(run, 15);
+        }
+      }
+      if (age >= spinRecovery) finishAttack(run, foe);
+    }
+
+    function jellyOrbit(run, foe, dt, center = { x: foe.homeX, y: foe.homeY }) {
+      foe.orbit += dt * 1.55;
+      const target = {
+        x: center.x + Math.cos(foe.orbit) * 22,
+        y: center.y + Math.sin(foe.orbit) * 22
+      };
+      approach(foe, target, run.tuning.jelly_speed, dt);
+    }
+
+    function jellyContact(run, foe) {
+      if (run.time >= foe.contactAt && distance(foe, run.fish) <= 34 && canSee(foe, run.fish)) {
+        foe.contactAt = run.time + 1;
+        hurtFish(run, run.tuning.jelly_damage, 1);
+      }
+    }
+
+    const inView = (run, x, y, margin = 0) => x >= run.camera - margin && x <= run.camera + width + margin &&
+      y >= run.cameraY - margin && y <= run.cameraY + height + margin;
+
+    function interruptTalk(run, talk) {
+      const witnesses = talk.actors.filter(foe => foe.hp && seesFish(run, foe));
+      if (!witnesses.length) return false;
+      const { x, y } = run.fish;
+      const target = { x, y };
+      talk.finished = true;
+      talk.active = talk.visible = false;
+      talk.interruption = { target, until: run.time + 0.42 };
+      for (const foe of talk.actors) {
+        if (!foe.hp) continue;
+        investigate(run, foe, target);
+        if (witnesses.includes(foe)) observeFish(run, foe);
+      }
+      return true;
+    }
+
+    function updateTalks(run, dt) {
+      for (const talk of run.talks) {
+        talk.active = talk.visible = false;
+        if (talk.finished || talk.actors.some(foe => !foe.hp)) continue;
+        const visible = talk.actors.some(foe => inView(run, foe.x, foe.y) && canSee(run.fish, foe));
+        if (!talk.started && !visible) continue;
+        talk.started = true;
+        if (interruptTalk(run, talk)) continue;
+        if (talk.actors.some(foe => foe.awareness || foe.attack)) continue;
+        if (talk.loop !== undefined && talk.line >= talk.loop && !visible) continue;
+        talk.active = true;
+        talk.visible = visible;
+        const words = talk.lines[talk.line][1];
+        talk.age += dt;
+        if (talk.age < clamp(1.4 + words.length * 0.043, 1.6, 4.2)) continue;
+        talk.age = 0;
+        if (++talk.line < talk.lines.length) continue;
+        if (talk.loop !== undefined) talk.line = talk.loop;
+        else {
+          talk.finished = true;
+          talk.active = talk.visible = false;
+        }
+      }
+    }
+
+    function enemyStep(run, foe, dt) {
+      if (!foe.hp) return;
+      const jelly = foe.kind === 'jelly';
+      if (foe.talk?.active) {
+        const partner = foe.talk.actors.find(actor => actor !== foe);
+        turn(foe, heading(foe, partner), dt);
+      }
+      const side = Math.cos(foe.angle);
+      if (Math.abs(side) > 0.28) foe.rollTo = Math.sign(side);
+      foe.bank = lerp(foe.bank ?? -1, foe.rollTo ?? -1, 1 - Math.exp(-19 * dt));
+      if (foe.talk?.active || (foe.talk?.waitAtStart && !foe.talk.started && !foe.awareness)) return;
+      const fish = run.fish;
+      const visible = observeFish(run, foe);
+      const interruption = foe.talk?.interruption;
+      if (interruption?.until > run.time) {
+        turn(foe, heading(foe, interruption.target), dt, 9);
+        return;
+      }
+      if (foe.attack) { attack(run, foe, dt); return; }
+      if (visible && foe.awareness === 'alarmed') {
+        if (jelly) {
+          jellyContact(run, foe);
+          if (run.phase !== 'failed') approach(foe, fish, run.tuning.jelly_speed, dt);
+        } else if (run.time >= foe.next && distance(foe, fish) < 690) {
+          foe.attacks++;
+          const spin = foe.kind === 'shark' && foe.attacks % 4 === 0;
+          foe.attack = { kind: spin ? 'tail-approach' : 'windup', at: run.time };
+        } else if (distance(foe, fish) > 190) approach(foe, fish, 125, dt);
+        else turn(foe, heading(foe, fish), dt, 5);
+        return;
+      }
+      if (foe.investigate?.faceUntil > run.time) {
+        turn(foe, heading(foe, foe.investigate.target), dt, 9);
+        return;
+      }
+      const search = foe.search ?? foe.investigate;
+      if (search) {
+        const target = search.target;
+        const reached = distance(foe, target) <= (foe.lastSeen || jelly ? 14 : 42);
+        if (!search.stop && !reached && run.time < search.until) {
+          approach(foe, target, jelly ? run.tuning.jelly_speed : foe.lastSeen ? 155 : 180, dt);
+        } else {
+          search.stop ??= pause(run, foe, foe.lastSeen ? 1.5 : 3);
+          if (jelly) {
+            search.orbitCenter ??= reached ? target : { x: foe.x, y: foe.y };
+            jellyOrbit(run, foe, dt, search.orbitCenter);
+          }
+          if (jelly ? run.time >= search.stop.end : lookAround(run, foe, search.stop, dt)) {
+            foe.search = foe.lastSeen = foe.investigate = foe.stop = null;
+            foe.patrolSpeed = 0;
+            foe.awareness = null;
+          }
+        }
+        return;
+      }
+      if (jelly) jellyOrbit(run, foe, dt);
+      else patrol(run, foe, dt);
+    }
+
+    function fireHeld(room) {
+      const aim = game.aim;
+      if (aim.firing && aim.inside) tap(room, aim.x, aim.y);
+    }
+
+    function play(room, run, dt, direction) {
+      const holdingDown = direction[0] === 0 && direction[1] > 0;
+      if (!holdingDown || run.fish.dash?.until > run.time) run.arrivalHold = false;
+      if (!run.arrivalHold) swim(run, dt, direction);
+      const fish = run.fish;
+      const noseY = fish.y + Math.sin(fish.angle) * fishLength * 0.48;
+      const mouthLine = game.borderTop() * height / game.view.h;
+      if (run.phase === 'play' && fish.vy < 0 && noseY <= mouthLine &&
+          Math.abs(fish.x - entranceX) <= hatchWidth / 2) {
+        startPassage(run, true);
+        return;
+      }
+      if (run.phase !== 'play') return;
+      fireHeld(room);
+      shots(run, dt);
+      if (run.phase !== 'play') return;
+      updateTalks(run, dt);
+      const chamber = roomAt(fish);
+      for (const foe of run.enemies) {
+        const location = roomAt(foe);
+        if (location !== chamber && !foe.awareness && !foe.tracking && location === foe.chamber &&
+            !inView(run, foe.x, foe.y, 80) && !foe.talk?.active &&
+            !doorsByRoom[chamber].some(gap => gap.a === location || gap.b === location)) continue;
+        enemyStep(run, foe, dt);
+        if (run.phase !== 'play') break;
+      }
+      if (run.revisit && roomAt(fish) === 8 && fish.x >= exitTrigger) {
+        run.phase = 'exit-tunnel';
+        game.nextRoom(room, { transition: true });
+        return;
+      }
+      if (run.phase === 'play' && run.key && distance(run.fish, door) < 57) {
+        run.phase = 'unlock';
+        run.elapsed = 0;
+        game.sound()?.ding(0.75);
+      }
+    }
+
+    function startPassage(run, reverse = false) {
+      run.phase = 'passage';
+      run.cameraVX = run.cameraVY = 0;
+      run.cameraLookX = run.cameraLookY = 0;
+      run.passageDirection = reverse ? -1 : 1;
+      // Start on the straight leg at Fish's current depth.
+      run.passageAt = reverse ? passageLength - (entranceExit - run.fish.y)
+        : Math.max(0, run.fish.y - hatchY + 78);
+      run.fish.dash = null;
+      if (!reverse) {
+        run.fish.x = shaftX;
+        run.fish.y += upperHatchY - hatchY;
+        run.camera += shaftX - entranceX;
+        run.cameraY += upperHatchY - hatchY;
+      }
+    }
+
+    function swimPassage(room, run, dt) {
+      const fish = run.fish;
+      const direction = run.passageDirection;
+      const onTitleLeg = direction > 0 ? run.passageAt >= titleStart && run.passageAt < titleEnd
+        : run.passageAt > titleStart && run.passageAt <= titleEnd;
+      const duration = Math.max(0.3, game.num('tunnel_time', 5) * (Portfolio.reduceMotion.matches ? 0.4 : 1));
+      const speed = onTitleLeg ? (titleEnd - titleStart) / duration : passageSpeed;
+      run.passageAt = clamp(run.passageAt + direction * speed * dt, 0, passageLength);
+      const end = passageRoute.findIndex((point, i) => i > 0 && point.at >= run.passageAt);
+      const a = passageRoute[end - 1], b = passageRoute[end];
+      const t = (run.passageAt - a.at) / (b.at - a.at);
+      fish.x = lerp(a.x, b.x, t);
+      fish.y = lerp(a.y, b.y, t);
+      fish.facing = direction;
+      turn(fish, Math.atan2(direction * (b.y - a.y), direction * (b.x - a.x)), dt, 14);
+      if (run.passageAt === 0 && direction < 0) {
+        finishSeaPassage(room, run);
+      } else if (run.passageAt === passageLength) {
+        run.phase = 'play';
+        run.elapsed = 0;
+        run.arrivalHold = true;
+      }
+      fish.vx = fish.vy = 0;
+    }
+
+    function swimEntrance(run, dt, direction) {
+      const fish = run.fish;
+      const { sea, ox, oy } = seaOffsets();
+      const surfaceY = sea.surface - oy;
+      if (fish.breach) {
+        sea.advanceBreach(fish, run.time, dt, 46 - ox, sea.width - 46 - ox);
+        return;
+      }
+      const [dx, dy] = direction;
+      const dash = fish.dash?.until > run.time ? fish.dash : null;
+      const bouncing = run.bounceUntil > run.time;
+      const speed = dash ? 900 : 260;
+      const ease = dash ? 1 : 1 - Math.exp(-12 * dt);
+      if (bouncing) {
+        fish.vx *= Math.exp(-3.8 * dt);
+        fish.vy *= Math.exp(-3.8 * dt);
+      } else {
+        fish.vx = lerp(fish.vx, (dash?.dx ?? dx) * speed, ease);
+        fish.vy = lerp(fish.vy, (dash?.dy ?? dy) * speed, ease);
+      }
+      if (Math.abs(fish.vx) > 10) fish.facing = Math.sign(fish.vx);
+      if (Math.hypot(fish.vx, fish.vy) > 16) turn(fish, Math.atan2(fish.vy, fish.vx), dt, 13);
+      if (dash && fish.vy < 0 && fish.y + fish.vy * dt <= surfaceY + 19) {
+        sea.startBreach(fish, surfaceY, run.time);
+        return;
+      }
+      const steps = Math.max(1, Math.ceil(Math.hypot(fish.vx, fish.vy) * dt / 8));
+      for (let i = 0; i < steps; i++) {
+        const rawY = fish.y + fish.vy * dt / steps;
+        const y = clamp(rawY, surfaceY + 19, hatchContact);
+        const backMouth = Math.abs(y + oy - sea.backY) < tunnelHalfHeight();
+        const rawX = fish.x + fish.vx * dt / steps;
+        const x = clamp(rawX, (backMouth ? 20 : 46) - ox, sea.width - 46 - ox);
+        fish.x = x;
+        fish.y = y;
+        if (run.hatchHits === 3 && rawY >= hatchContact && Math.abs(x - entranceX) < 26 && fish.vy > 0) {
+          startPassage(run);
+          break;
+        }
+        const hitSide = x !== rawX && !(backMouth && rawX < x);
+        const hitFloor = rawY > hatchContact;
+        const hitRoof = rawY < surfaceY + 19;
+        if (dash && (hitSide || hitFloor || hitRoof)) {
+          const hatchHit = hitFloor && run.hatchHits < 3 && x > hatchX && x < hatchX + hatchWidth;
+          fish.dash = null;
+          fish.vx = hitSide ? -fish.vx * 0.70 : fish.vx * 0.32;
+          fish.vy = hitFloor || hitRoof ? -fish.vy * (hatchHit ? 0.80 : 0.70) : fish.vy * 0.32;
+          run.bounceUntil = run.time + 0.39;
+          if (hatchHit) {
+            run.hatchHits++;
+            burst(run, x, hatchY - 7, '#bd9069');
+          }
+          if (hatchHit && run.hatchHits === 3) game.sound()?.woodBreak();
+          game.sound()?.thump?.();
+          break;
+        }
+        if (hitSide) fish.vx = 0;
+        if (hitFloor || hitRoof) fish.vy = 0;
+      }
+    }
+
+    function recordDashTrail(trail, fish, fromX, fromY) {
+      const { angle, facing, hidden } = fish;
+      if (!trail.length) trail.push({ x: fromX, y: fromY, angle, facing, hidden });
+      let last = trail.at(-1);
+      let gap = distance(last, fish);
+      while (gap >= 17) {
+        const x = lerp(last.x, fish.x, 17 / gap);
+        const y = lerp(last.y, fish.y, 17 / gap);
+        last = { x, y, angle, facing, hidden };
+        trail.push(last);
+        if (trail.length > 4) trail.shift();
+        gap = distance(last, fish);
+      }
+    }
+
+    function panChamber(run, dt, dashing = run.fish.dash?.until > run.time, aim = game.aim) {
+      if (dashing) {
+        run.cameraVX = run.cameraVY = 0;
+        return;
+      }
+      const chamber = roomAt(run.fish);
+      run.chamber = chamber;
+
+      const { x, y } = run.fish;
+      const originX = roomX(chamber), originY = roomY(chamber);
+      let targetX = originX, targetY = originY, influence = 0;
+      let lookX = 0, lookY = 0;
+      let minLookX = 0, maxLookX = 0, minLookY = 0, maxLookY = 0;
+      const canLook = run.phase === 'play' || run.phase === 'exit-open';
+      const look = aim.inside && canLook;
+      const mouseX = look ? clamp(aim.x / game.view.w * 2 - 1, -1, 1) : 0;
+      const mouseY = look ? clamp(aim.y / game.view.h * 2 - 1, -1, 1) : 0;
+
+      for (const gap of doorsByRoom[chamber]) {
+        const size = gap.horizontal ? width : height;
+        const side = gap.edge === (gap.horizontal ? originX : originY) ? -1 : 1;
+        const depth = gap.horizontal ? Math.abs(x - gap.edge) : Math.hypot(y - gap.edge, x - (gap.low + gap.high) / 2);
+        const reach = size * (gap.horizontal ? 0.46 : 0.52);
+        // The whole doorway has matching framing on either side of its seam.
+        const inner = gap.horizontal ? 0 : (gap.high - gap.low) / 2;
+        const weight = smooth(clamp((reach - depth) / (reach - inner), 0, 1));
+        const pointer = gap.horizontal ? mouseX : mouseY;
+        const pull = smooth(clamp((pointer * side - 0.16) / 0.84, 0, 1));
+        if (gap.horizontal) {
+          const span = side * 145;
+          minLookX = Math.min(minLookX, span);
+          maxLookX = Math.max(maxLookX, span);
+          lookX += span * pull;
+        } else {
+          const span = side * 105 * weight;
+          minLookY = Math.min(minLookY, span);
+          maxLookY = Math.max(maxLookY, span);
+          lookY += span * pull;
+        }
+        if (weight <= influence) continue;
+        targetX = originX + (gap.horizontal ? side * size / 2 * weight : 0);
+        targetY = originY + (gap.horizontal ? 0 : side * size / 2 * weight);
+        influence = weight;
+      }
+
+      // Ease mouse input separately so swimming keeps its existing response.
+      const lookEase = 1 - Math.exp(-2.2 * dt);
+      const easeLook = (current, target, low, high) => {
+        if (!canLook) return 0;
+        const next = clamp(lerp(current ?? 0, target, lookEase), low, high);
+        return Math.abs(next - target) < 0.1 ? target : next;
+      };
+      run.cameraLookX = easeLook(run.cameraLookX, lookX, minLookX, maxLookX);
+      run.cameraLookY = easeLook(run.cameraLookY, lookY, minLookY, maxLookY);
+      const lookScale = 1 - 0.65 * influence;
+      targetX = clamp(targetX + run.cameraLookX * lookScale, 0, exitX);
+      targetY = clamp(targetY + run.cameraLookY * lookScale, 0, exitY);
+
+      // Carry camera velocity through doorway changes and quick reversals.
+      const response = 7;
+      const decay = Math.exp(-response * dt);
+      const follow = (position, velocity, target) => {
+        const error = position - target;
+        const tangent = velocity + response * error;
+        const offset = (error + tangent * dt) * decay;
+        const speed = (velocity - response * tangent * dt) * decay;
+        return Math.abs(offset) < 0.35 && Math.abs(speed) < 1 ? [target, 0] : [target + offset, speed];
+      };
+      [run.camera, run.cameraVX] = follow(run.camera, run.cameraVX ?? 0, targetX);
+      [run.cameraY, run.cameraVY] = follow(run.cameraY, run.cameraVY ?? 0, targetY);
+    }
+
+    function steer(room, dt, direction) {
+      const run = room.cave;
+      const fish = run.fish;
+      const fromX = fish.x, fromY = fish.y;
+      run.elapsed += dt;
+      const t = run.elapsed;
+      const pickup = run.keyPickup;
+      if (pickup) {
+        pickup.age += dt;
+        if (pickup.age >= keyPickupTime) {
+          run.keyPickup = null;
+          run.key = true;
+          game.sound()?.ding(0.6);
+        }
+      }
+      const step = run.phase === 'warp' ? dt * lerp(1, 0.06, smooth(clamp(t / 1.5, 0, 1)))
+        : run.keyPickup ? dt * lerp(0.23, 1, smooth(pickup.age / keyPickupTime)) : dt;
+      run.time += step;
+      const dashing = fish.dash?.until > run.time;
+      run.bursts = run.bursts.filter(effect => run.time - effect.at < 0.95);
+      if (run.finalLamp) {
+        if (!run.entered) {
+          const entry = game.fish;
+          fish.x = entry.x * width / game.view.w;
+          fish.y = entry.y * height / game.view.h;
+          fish.vx = entry.vx * width / game.view.w;
+          fish.facing = fish.vx < 0 ? -1 : 1;
+          fish.angle = fish.facing < 0 ? Math.PI : 0;
+          run.entered = true;
+        }
+        swim(run, step, direction);
+        fireHeld(room);
+        shots(run, step);
+        if (!run.finalLamp.hp) {
+          if (run.time >= run.finalLamp.brokenAt + 0.65) game.beatRoom();
+        } else if (run.fish.vx < 0 && run.fish.x - fishLength * 0.48 < game.border() * width / game.view.w &&
+            Math.abs(run.fish.y - height / 2) < tunnelHalfHeight() - 17) game.goBack();
+        return { x: fish.x * game.view.w / width, y: fish.y * game.view.h / height,
+          facing: fish.facing, positioned: true, len: fishLength * game.view.w / width };
+      }
+      if (run.phase === 'passage') {
+        swimPassage(room, run, dt);
+      } else if (run.phase === 'dive-lead') {
+        return diveLead(run, dt);
+      } else if (run.phase === 'intro') {
+        const braking = clamp((t - chaseSeconds) / brakingTime, 0, 1);
+        fish.x = entranceX + Math.sin(t * 4) * 8 * (1 - braking);
+        fish.y = t < chaseSeconds ? fishStart + fishChaseSpeed * t
+          : lerp(fishAtDive, fishStop, 1 - (1 - braking) ** 2);
+        leaveChaseBubbles(run);
+        run.hatch = clamp((t - 2.88) / 0.16, 0, 1) ** 3;
+        if (run.hatch === 1 && !run.slammed) {
+          run.slammed = true;
+          for (const x of [hatchX + 22, entranceX, hatchX + hatchWidth - 8]) {
+            burst(run, x, hatchY - 6, '#baa48e');
+          }
+          game.sound()?.doorSlam?.();
+        }
+        if (braking === 1) { run.phase = 'hatch'; run.elapsed = 0; }
+      } else if (run.phase === 'hatch') {
+        swimEntrance(run, dt, direction);
+        if (run.phase === 'hatch') {
+          const { sea, ox, oy } = seaOffsets();
+          if (fish.x + ox <= 36 && fish.vx < 0 && Math.abs(fish.y + oy - sea.backY) < tunnelHalfHeight()) {
+            game.goBackWorld();
+          }
+        }
+      } else if (run.phase === 'play') {
+        play(room, run, step, direction);
+      } else if (run.phase === 'warp') {
+        const drift = Math.exp(-t * 7);
+        move(fish, fish.vx * drift * step, fish.vy * drift * step, 17);
+        if (t >= stretchTime) {
+          run.shark.corpseFacing = -1;
+          run.phase = 'vision';
+          run.elapsed = 0;
+        }
+      } else if (run.phase === 'vision') {
+        const index = visionLineAt(t);
+        if (!run.visionSlashPlayed && lerp(slashFromX, slashToX, slashProgress(t)) >= slashContactX) {
+          run.visionSlashPlayed = true;
+          const effect = { time: t, bursts: [] };
+          bloodSplatter(effect, slashContactX, 323, { x: slashFromX, y: 323 });
+          run.visionBlood = effect.bursts;
+          game.sound()?.swordSlash?.(0.95);
+        }
+        if (t < speechEnd()) {
+          game.sound()?.visionAmbience?.(true);
+          if (index >= 0 && run.spokenLine !== index) {
+            run.spokenLine = index;
+            game.sound()?.bubble(0.45);
+          }
+        } else {
+          const fade = smooth(clamp((t - speechEnd()) / visionFade, 0, 1));
+          game.sound()?.visionAmbience?.(true, 1 - fade);
+          if (fade === 1) {
+            game.sound()?.visionAmbience?.(false);
+            run.phase = 'vision-return';
+            run.elapsed = 0;
+            run.awaitingKey = true;
+            run.shark.floatAt = run.time;
+            run.visionShot ??= { x: (fish.x + run.shark.x) / 2, y: (fish.y + run.shark.y) / 2 };
+            makeRoomForCorpse(run);
+            fish.vx = fish.vy = 0;
+            fish.dash = fish.dodge = null;
+          }
+        }
+      } else if (run.phase === 'vision-return' && t >= visionReturnTime) {
+        run.phase = 'play';
+        run.elapsed = 0;
+        run.dashAt = run.time;
+      } else if (run.phase === 'unlock' || run.phase === 'exit-open') {
+        if (run.phase === 'unlock') {
+          if (!run.exitSnapshot && t >= 0.2) {
+            run.exitSnapshot = ++exitSnapshotId;
+            game.paintNext(() => exitFrame(run), () => game.warmPassage(game.gapH()));
+          }
+          if (t >= door.unlockTime) run.phase = 'exit-open';
+        }
+        swim(run, dt, direction);
+        if (run.phase === 'exit-open' && roomAt(fish) === 8 && fish.x >= exitTrigger) {
+          run.phase = 'exit-tunnel';
+          run.stats.caveCleared = true;
+          run.stats.caveStealth = !run.alarmedEnemies;
+          run.stats.caveBossOnly = run.enemies.every(foe => foe === run.shark || foe.hp > 0);
+          run.stats.caveSwept = run.enemies.every(foe => !foe.hp);
+          game.beatRoom();
+          game.nextRoom(room, { transition: true });
+        }
+      }
+      if (fish.dash?.until > run.time && !(fish.dodge?.until > run.time)) {
+        recordDashTrail(fish.dash.trail, fish, fromX, fromY);
+      }
+      const passage = run.phase === 'passage';
+      const inChambers = !passage && !openingPhases.includes(run.phase);
+      const chase = run.phase === 'intro' ? clamp(run.elapsed / chaseSeconds, 0, 1) : 1;
+      run.zoom = lerp(0.51, 1, smooth(chase));
+      const framing = run.phase === 'intro' ? lerp(100, 226, smooth(clamp((run.elapsed - 2.35) / 0.85, 0, 1))) : 226;
+      const horizontal = passage ? smooth(clamp(Math.min(fish.x - shaftX, entranceX - fish.x) / 240, 0, 1)) : 0;
+      const landing = 226 * clamp((fish.y - hatchY) / (entranceExit - hatchY), 0, 1);
+      const cameraY = run.phase === 'hatch'
+        ? clamp(fish.y - framing, game.airshipSea().surface - seaOffsets().oy - (fish.breach ? 245 : 80),
+          hatchY - height * 0.45)
+        : passage || run.phase === 'intro'
+          ? Math.min(0, fish.y - lerp(framing, height / 2, horizontal) + landing) : 0;
+
+      const traverse = clamp((fish.x - shaftX) / (entranceX - shaftX), 0, 1);
+      const drift = passage ? run.passageDirection * 140 * Math.sin(Math.PI * traverse) : 0;
+      const cameraX = passage ? clamp(fish.x - width / 2 - drift, shaftX - entranceX, 0)
+        : run.phase === 'hatch'
+          ? clamp(fish.x - width / 2, -seaOffsets().ox, game.airshipSea().width - width - seaOffsets().ox)
+          : 0;
+      if (inChambers) {
+        panChamber(run, dt, dashing);
+        updateKelp(run, dt);
+      } else {
+        run.cameraY = lerp(run.cameraY, cameraY, 1 - Math.exp(-10 * dt));
+        run.camera = lerp(run.camera, cameraX, 1 - Math.exp(-7 * dt));
+      }
+      return { x: (fish.x - run.camera) * game.view.w / width, y: (fish.y - run.cameraY) * game.view.h / height,
+        facing: fish.facing, positioned: true, len: fishLength * game.view.w / width };
+    }
+
+    function oval(ctx, x, y, rx, ry, color) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function label(ctx, value, x, y, size, color = '#f3e5cf', weight = 700) {
+      ctx.fillStyle = color;
+      ctx.font = `${weight} ${size}px Archivo, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(value, x, y);
+    }
+
+    function path(ctx, points) {
+      points.forEach(([x, y], index) => index ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+      ctx.closePath();
+    }
+
+    const exitOverlap = () => Math.ceil(game.rockOverlap * width / game.view.w) + 2;
+
+    const stonePad = 2, floorBleed = 192;
+
+    // Remove covered edges before shading so a joined wall has a single lit face.
+    function exposedFaces(polygons) {
+      const edges = polygons.flatMap(poly => poly.map(([x, y], i) => {
+        const [qx, qy] = poly[(i + 1) % poly.length];
+        return { x, y, dx: qx - x, dy: qy - y, left: Math.min(x, qx), right: Math.max(x, qx),
+          top: Math.min(y, qy), bottom: Math.max(y, qy) };
+      }));
+      const faces = new Map();
+      const solid = (px, py) => polygons.some(poly => inside(px, py, poly));
+      for (const edge of edges) {
+        const { x, y, dx, dy } = edge;
+        const length = Math.hypot(dx, dy);
+        if (!length) continue;
+        const divisions = [0, 1];
+        for (const other of edges) {
+          if (edge === other || other.left > edge.right || other.right < edge.left ||
+              other.top > edge.bottom || other.bottom < edge.top) continue;
+          const px = other.x - x, py = other.y - y;
+          const cross = dx * other.dy - dy * other.dx;
+          if (Math.abs(cross) < 0.000001) {
+            if (Math.abs(px * dy - py * dx) < 0.000001) {
+              const start = (px * dx + py * dy) / length ** 2;
+              const end = start + (other.dx * dx + other.dy * dy) / length ** 2;
+              if (start > 0 && start < 1) divisions.push(start);
+              if (end > 0 && end < 1) divisions.push(end);
+            }
+          } else {
+            const t = (px * other.dy - py * other.dx) / cross;
+            const u = (px * dy - py * dx) / cross;
+            if (t > 0 && t < 1 && u >= 0 && u <= 1) divisions.push(t);
+          }
+        }
+        divisions.sort((a, b) => a - b);
+        const nx = -dy / length * 0.05, ny = dx / length * 0.05;
+        for (let i = 1; i < divisions.length; i++) {
+          const start = divisions[i - 1], end = divisions[i];
+          if (end - start < 0.000001) continue;
+          const t = (start + end) / 2;
+          const px = x + dx * t, py = y + dy * t;
+          const left = solid(px + nx, py + ny);
+          if (left === solid(px - nx, py - ny)) continue;
+          const face = [[x + dx * start, y + dy * start], [x + dx * end, y + dy * end]];
+          if (!left) face.reverse();
+          const key = face.map(point => point.map(n => Math.round(n * 10000)).join(',')).sort().join(':');
+          faces.set(key, face);
+        }
+      }
+      return [...faces.values()];
+    }
+
+    // Each exposed edge gains a narrow strip of rugged stone on its water side.
+    // Movement and enemy vision still use the original smooth chamber geometry.
+    function rockFace(points) {
+      const rough = [points[0]];
+      for (let i = 1; i < points.length; i++) {
+        const [x, y] = points[i - 1], [qx, qy] = points[i];
+        const dx = qx - x, dy = qy - y;
+        const length = Math.hypot(dx, dy);
+        const count = Math.ceil(length / 6);
+        for (let n = 1; n < count; n++) {
+          const t = n / count;
+          const px = lerp(x, qx, t), py = lerp(y, qy, t);
+          const taper = smooth(clamp(Math.min(t, 1 - t) * length / 18, 0, 1));
+          const shaft = py < 40 && Math.abs(px - entranceX) < 110;
+          const noise = 0.55 * Math.sin(px * 0.043 + py * 0.057) +
+            0.31 * Math.sin(px * 0.101 - py * 0.086) +
+            0.14 * Math.sin(px * 0.183 + py * 0.135);
+          const bump = (shaft ? 3 : 9) * taper * (noise * 0.5 + 0.5);
+          rough.push([px + dy * bump / length, py - dx * bump / length]);
+        }
+        rough.push(points[i]);
+      }
+      return rough;
+    }
+
+    function stitchFaces(edges) {
+      const pointKey = point => point.map(value => Math.round(value * 10000)).join(':');
+      const outgoing = new Map();
+      const incoming = new Set();
+      for (const edge of edges) {
+        const start = pointKey(edge[0]), end = pointKey(edge[1]);
+        if (!outgoing.has(start)) outgoing.set(start, []);
+        outgoing.get(start).push(edge);
+        incoming.add(end);
+      }
+      const ordered = [...edges.filter(([start]) => !incoming.has(pointKey(start))), ...edges];
+      const used = new Set();
+      const faces = [];
+      for (const edge of ordered) {
+        if (used.has(edge)) continue;
+        const points = [edge[0]];
+        let next = edge;
+        while (next && !used.has(next)) {
+          used.add(next);
+          const end = next[1];
+          points.push(end);
+          next = outgoing.get(pointKey(end))?.find(candidate => !used.has(candidate));
+        }
+        const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
+        faces.push({ points, left: Math.min(...xs), right: Math.max(...xs),
+          top: Math.min(...ys), bottom: Math.max(...ys) });
+      }
+      return faces;
+    }
+
+    function stonePolygons(bleed, half) {
+      const far = mapWidth + bleed + 4;
+      const polygons = [...chamberWalls.flat(),
+        [[-width, wallEnd - 1], [hatchX, wallEnd - 1], [hatchX, -48], [hatchX - 2, -31],
+          [hatchX - 9, -16], [hatchX - 22, 0], [hatchX - 40, 13], [hatchX - 63, 21], [-width, 23]],
+        [[hatchX + hatchWidth, wallEnd - 1], [width, wallEnd - 1], [width, 23],
+          [hatchX + hatchWidth + 63, 21], [hatchX + hatchWidth + 40, 13], [hatchX + hatchWidth + 22, 0],
+          [hatchX + hatchWidth + 9, -16], [hatchX + hatchWidth + 2, -31], [hatchX + hatchWidth, -48]],
+        [[-width, wallEnd - 1], [7, wallEnd - 1], [7, mapHeight], [-width, mapHeight]],
+        [[mapWidth - 44, door.top], [mapWidth, door.y - half], [far, door.y - half], [far, exitY], [mapWidth - 44, exitY]],
+        [[mapWidth - 44, door.bottom], [mapWidth, door.y + half], [far, door.y + half],
+          [far, mapHeight], [mapWidth - 44, mapHeight]]
+      ];
+      const stoneBase = mapHeight + floorBleed + stonePad;
+      polygons.push([[0, mapHeight - 4], [far, mapHeight - 4], [far, stoneBase], [0, stoneBase]]);
+      return polygons;
+    }
+
+    function solidOutline(polygons) {
+      const outline = new Path2D();
+      for (const poly of polygons) {
+        const area = poly.reduce((sum, [x, y], i) => {
+          const [qx, qy] = poly[(i + 1) % poly.length];
+          return sum + x * qy - y * qx;
+        }, 0);
+        path(outline, area >= 0 ? poly : [...poly].reverse());
+      }
+      return outline;
+    }
+
+    function polygonBounds(poly) {
+      const xs = poly.map(([x]) => x), ys = poly.map(([, y]) => y);
+      return { poly, left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+    }
+
+    function containsSolid(solids, x, y) {
+      return solids.some(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom &&
+        inside(x, y, box.poly));
+    }
+
+    function buildStone(polygons, bleed) {
+      const far = mapWidth + bleed + 4;
+      const edges = exposedFaces(polygons);
+      const visibleEdge = ([[x, y], [qx, qy]]) =>
+        !(y === qy && (y <= wallEnd || y >= mapHeight) ||
+          x === qx && (x === far || x === -width || (x === 0 && Math.max(y, qy) > mapHeight)));
+      const waterEdges = edges.filter(visibleEdge);
+      // Fill the actual polygons and add outward strips. Open chains used for
+      // shading can never become filled diagonals across a room.
+      const strips = waterEdges.map(edge => [edge[0], ...rockFace(edge).slice(1).reverse()]);
+      const solids = [...polygons, ...strips];
+      const faces = stitchFaces(waterEdges).map(face => ({ ...face, points: rockFace(face.points) }));
+      return {
+        solids: solids.map(polygonBounds), outline: solidOutline(solids), faces,
+        occluders: faces.map(face => ({ ...face, points: face.points.filter((_, i) =>
+          i % 2 === 0 || i === face.points.length - 1) }))
+      };
+    }
+
+    function tileBounds(index, bleed) {
+      return {
+        x: index === -1 ? -width : roomX(index),
+        y: index <= 0 ? wallEnd : roomY(index),
+        w: width + (index === 8 ? bleed : 0),
+        h: height + (index <= 0 ? -wallEnd : 0) + (index >= 6 ? floorBleed : 0)
+      };
+    }
+
+    function paintTile(ctx, stone, tile, painter) {
+      const { x, y, w, h } = tile;
+      const area = { x: x - stonePad, y: y - stonePad, w: w + stonePad * 2, h: h + stonePad * 2 };
+      ctx.translate(-area.x, -area.y);
+      const faces = stone.faces.filter(face => face.left < x + w + 90 && face.right > x - 90 &&
+        face.top < y + h + 90 && face.bottom > y - 90).map(face => face.points);
+      painter({ outline: stone.outline, faces }, area);
+    }
+
+    function stampVisible(ctx, image, x, y, w, h, bounds, pad = 0, scale = 1) {
+      const left = Math.max(x, bounds.left), top = Math.max(y, bounds.top);
+      const spanX = Math.min(x + w, bounds.right) - left, spanY = Math.min(y + h, bounds.bottom) - top;
+      if (spanX <= 0 || spanY <= 0) return;
+      ctx.drawImage(image, (left - x + pad) * scale, (top - y + pad) * scale, spanX * scale, spanY * scale,
+        left, top, spanX, spanY);
+    }
+
+    function paintChambers(ctx, run, bounds) {
+      const { left, top, right, bottom } = bounds ?? {
+        left: run.camera, top: run.cameraY, right: run.camera + width, bottom: run.cameraY + height
+      };
+      for (let i = left < 0 ? -1 : 0; i < roomPlans.length; i++) {
+        const x = i === -1 ? -width : roomX(i), y = i <= 0 ? wallEnd : roomY(i);
+        const tileRight = x + width + (i === 8 ? exitOverlap() : 0);
+        const tileBottom = (i === -1 ? height : roomY(i) + height) + (i >= 6 ? floorBleed : 0);
+        if (x >= right || tileRight <= left || y >= bottom || tileBottom <= top) continue;
+        const tile = tileBounds(i, exitOverlap());
+        const job = tileRequest(i);
+        const image = caveArt.get(job.key);
+        const opacity = artOpacity(job.key);
+        if (opacity < 1) {
+          if (!image) requestArt([job]);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(tile.x, tile.y, tile.w + 1, tile.h + 1);
+          ctx.clip();
+          ctx.fillStyle = '#160c13';
+          ctx.fill(fallbackStone(job).outline);
+          ctx.restore();
+        }
+        if (image) {
+          // Adjacent tiles share the same world coordinates at subpixel camera positions.
+          ctx.save();
+          ctx.globalAlpha *= opacity;
+          stampVisible(ctx, image, tile.x, tile.y, tile.w + 1, tile.h + 1, { left, top, right, bottom }, stonePad);
+          ctx.restore();
+        }
+      }
+    }
+
+    function sightShape(origin, reach, start = -Math.PI, span = 2 * Math.PI) {
+      const { x, y } = origin;
+      return visibilityShape(origin, reach, start, span, rocksIn(x - reach, y - reach, x + reach, y + reach));
+    }
+
+    function visibilityShape(origin, reach, start, span, faces, light = false) {
+      const { x, y } = origin;
+      const count = Math.ceil(span * 12);
+      const angles = new Set(Array.from({ length: count + 1 }, (_, i) => span * i / count));
+      for (const face of faces) for (const [px, py] of face) {
+        if (Math.hypot(px - x, py - y) > reach) continue;
+        const angle = (Math.atan2(py - y, px - x) - start + 4 * Math.PI) % (2 * Math.PI);
+        if (angle <= span) {
+          angles.add(clamp(angle - 0.0002, 0, span));
+          angles.add(clamp(angle + 0.0002, 0, span));
+        }
+      }
+      const boundary = span < 2 * Math.PI ? [[x, y]] : [];
+      for (const angle of [...angles].sort((a, b) => a - b)) {
+        const dx = Math.cos(start + angle), dy = Math.sin(start + angle);
+        const stop = light ? Math.min(reach, rayThrough(x, y, dx, dy, reach, faces, false) + 3)
+          : ray(x, y, dx, dy, reach);
+        boundary.push([x + dx * stop, y + dy * stop]);
+      }
+      const shape = new Path2D();
+      path(shape, boundary);
+      return shape;
+    }
+
+    const lightSamples = [[0, 0], [10, 0], [-10, 0], [0, 10], [0, -10], [7, 7], [-7, -7]];
+    function paintLamp(ctx, stone, lamp) {
+      const { x, y, radius } = lamp;
+      const left = x - radius, top = y - radius;
+      const edges = stone.occluders.flatMap(face => {
+        if (face.right < left - 10 || face.left > x + radius + 10 ||
+            face.bottom < top - 10 || face.top > y + radius + 10) return [];
+        const points = face.points;
+        const nearby = [];
+        for (let i = 1; i < points.length; i++) {
+          const a = points[i - 1], b = points[i];
+          if (Math.max(a[0], b[0]) >= left - 10 && Math.min(a[0], b[0]) <= x + radius + 10 &&
+              Math.max(a[1], b[1]) >= top - 10 && Math.min(a[1], b[1]) <= y + radius + 10) nearby.push([a, b]);
+        }
+        return nearby;
+      });
+      ctx.translate(-left, -top);
+      const glow = ctx.createRadialGradient(x, y, 9, x, y, radius);
+      glow.addColorStop(0, '#f9d59aa0');
+      glow.addColorStop(0.21, '#d5a67e4d');
+      glow.addColorStop(1, '#d5a67e00');
+      // Blend a small area emitter into one image. Rock paints over the
+      // slight ray overshoot, so the glow meets the visible wall face.
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 1 / lightSamples.length;
+      ctx.fillStyle = glow;
+      for (const [dx, dy] of lightSamples) {
+        const origin = { x: x + dx, y: y + dy };
+        if (containsSolid(stone.solids, origin.x, origin.y)) continue;
+        ctx.fill(visibilityShape(origin, radius + 10, -Math.PI, 2 * Math.PI, edges, true));
+      }
+    }
+
+    const fixedBleed = 100, fixedHalf = (door.bottom - door.top) / 2;
+    const caveArt = new Map(), pendingArt = new Map(), artReadyAt = new Map();
+    let artWorker, workingArt, idleHandle, fixedStone, exitStone, exitArtKey, fallbackFixed, fallbackExit, passageArtKey, idlePassage;
+
+    function artOpacity(key) {
+      const ready = artReadyAt.get(key);
+      return ready === undefined ? 0 : clamp((performance.now() - ready) / 130, 0, 1);
+    }
+
+    function releaseCaveArt() {
+      artWorker?.terminate();
+      if (idleHandle !== undefined) {
+        if (window.cancelIdleCallback) cancelIdleCallback(idleHandle);
+        else clearTimeout(idleHandle);
+      }
+      for (const image of caveArt.values()) image.close?.();
+      caveArt.clear();
+      pendingArt.clear();
+      artReadyAt.clear();
+      kelpRuns.clear();
+      artWorker = workingArt = idleHandle = exitArtKey = exitStone = passageArtKey = idlePassage = undefined;
+    }
+
+    function tileRequest(index) {
+      if (index !== 8) return { key: `tile:${index}`, index };
+      const bleed = exitOverlap(), half = tunnelHalfHeight();
+      return { key: `exit:${bleed}:${half}`, index, bleed, half };
+    }
+
+    function lampRequest(lamp) {
+      const { x, y, radius } = lamp;
+      return { key: `lamp:${x}:${y}:${radius}`, lamp: { x, y, radius } };
+    }
+
+    function fallbackStone(job) {
+      if (job.index !== 8) {
+        if (!fallbackFixed) {
+          const polygons = stonePolygons(fixedBleed, fixedHalf);
+          fallbackFixed = { outline: solidOutline(polygons), solids: polygons.map(polygonBounds) };
+        }
+        return fallbackFixed;
+      }
+      if (fallbackExit?.key !== job.key) {
+        fallbackExit = { key: job.key, outline: solidOutline(stonePolygons(job.bleed, job.half)) };
+      }
+      return fallbackExit;
+    }
+
+    function caveArtWorker() {
+      let fixed, exit, passage;
+      self.onmessage = ({ data }) => {
+        if (data.type === 'init') {
+          fixed = buildStone(stonePolygons(fixedBleed, fixedHalf), fixedBleed);
+          self.postMessage({ solids: fixed.solids.filter(box =>
+            kelpBeds.some(([left, right, floor]) => box.right >= left - 6 && box.left <= right + 6 &&
+              box.top <= floor + 36 && box.bottom >= floor - 125)) });
+          return;
+        }
+        if (data.type === 'nav') {
+          self.postMessage({ nav: [14, 17, 28].map(radius => [radius, staticNav(radius)]) });
+          return;
+        }
+        const job = data.job;
+        if (job.passage) {
+          if (passage?.key !== job.passage.key) {
+            passage = { key: job.passage.key, rocks: makePassageRocks(job.passage, rockShape) };
+          }
+          const { w, h } = job.tile;
+          const pad = passageTileGutter * 2;
+          const canvas = new OffscreenCanvas(w + pad, h + pad);
+          paintPassageTile(canvas.getContext('2d'), passage.rocks, job.tile, job.passage.wallEnd,
+            (shape, seed, area, ctx) => paintRockSurface(ctx, shape, seed, rockColors, area));
+          const image = canvas.transferToImageBitmap();
+          self.postMessage({ key: job.key, image }, [image]);
+          return;
+        }
+        let stone = fixed;
+        if (job.index === 8) {
+          if (exit?.key !== job.key) {
+            exit = { key: job.key, stone: buildStone(stonePolygons(job.bleed, job.half), job.bleed) };
+          }
+          stone = exit.stone;
+        }
+        const tile = job.lamp ? null : tileBounds(job.index, job.bleed);
+        const radius = job.lamp?.radius;
+        const canvas = tile ? new OffscreenCanvas(tile.w + stonePad * 2, tile.h + stonePad * 2)
+          : new OffscreenCanvas(radius, radius);
+        const ctx = canvas.getContext('2d');
+        if (tile) paintTile(ctx, stone, tile, (shape, area) => paintRockSurface(ctx, shape, 41, rockColors, area));
+        else {
+          ctx.scale(0.5, 0.5);
+          paintLamp(ctx, stone, job.lamp);
+        }
+        const image = canvas.transferToImageBitmap();
+        self.postMessage({ key: job.key, image }, [image]);
+      };
+    }
+
+    let rootSolids;
+    const kelpRuns = new Set();
+
+    function installKelpSolids(solids) {
+      rootSolids = solids;
+      for (const run of kelpRuns) {
+        for (const plant of run.kelp) {
+          const base = kelpRoot(plant.x, plant.floor, solids);
+          if (base === null) continue;
+          plant.top += base - plant.base;
+          plant.base = base;
+        }
+      }
+      kelpRuns.clear();
+    }
+
+    function startArtWorker() {
+      if (!window.Worker || !window.OffscreenCanvas || !window.Blob) return null;
+      // Shared geometry and rock painter also run on the idle fallback.
+      const constants = { width, height, mapWidth, mapHeight, entranceX, hatchX, hatchWidth, hatchY,
+        wallEnd, exitY, door, floorBleed, stonePad, fixedBleed, fixedHalf, chamberWalls, wallEdges,
+        navPoints, navRooms, doorways, wallSolids, lightSamples, kelpBeds, passageTileGutter };
+      const source = Object.entries(constants).map(([name, value]) => `const ${name} = ${JSON.stringify(value)};`)
+        .concat(`const roomX = ${roomX}; const roomY = ${roomY}; const roomAt = ${roomAt};
+          const smooth = ${smooth}; const clamp = ${clamp}; const lerp = ${lerp}; const distance = ${distance};`,
+          game.rockWorkerSource(0.4),
+          [inside, path, exposedFaces, rockFace, stitchFaces, stonePolygons, solidOutline, polygonBounds,
+            containsSolid, buildStone, tileBounds, paintTile, rayThrough, visibilityShape, paintLamp,
+            makePassageRocks, paintPassageTile,
+            rocksIn, nearestWall, blocked, pointSegmentDistance2, clearPath, staticNav].map(fn => fn.toString()).join('\n'),
+          `(${caveArtWorker})();`).join('\n');
+      const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+      try {
+        const worker = new Worker(url);
+        worker.onmessage = ({ data }) => {
+          if (artWorker !== worker) {
+            data.image?.close();
+            return;
+          }
+          if (data.solids) {
+            installKelpSolids(data.solids);
+            return;
+          }
+          if (data.nav) {
+            for (const [radius, graph] of data.nav) navEdges.set(radius, graph.map(edges => new Map(edges)));
+            workingArt = null;
+            runArtQueue();
+            return;
+          }
+          finishArt(data.key, data.image);
+        };
+        worker.onerror = () => {
+          if (artWorker !== worker) return;
+          const job = workingArt;
+          worker.terminate();
+          artWorker = null;
+          workingArt = null;
+          if (job && !job.nav) pendingArt.set(job.key, job);
+          runArtQueue();
+        };
+        worker.postMessage({ type: 'init' });
+        return worker;
+      } catch {
+        return null;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    function finishArt(key, image) {
+      if ((key.startsWith('exit:') && key !== exitArtKey) ||
+          (key.startsWith('passage:') && !key.startsWith(`passage:${passageArtKey}:`))) image.close?.();
+      else {
+        caveArt.set(key, image);
+        artReadyAt.set(key, performance.now());
+      }
+      workingArt = null;
+      runArtQueue();
+    }
+
+    function runArtQueue() {
+      if (workingArt) return;
+      if (!artWorker) pendingArt.delete('nav');
+      const job = pendingArt.values().next().value;
+      if (!job) return;
+      pendingArt.delete(job.key);
+      workingArt = job;
+      if (artWorker) {
+        artWorker.postMessage(job.nav ? { type: 'nav' } : { type: 'paint', job });
+        return;
+      }
+      // Retain compatibility with browsers where worker canvases are unavailable.
+      // Keep synchronous painting out of the frame callback even there.
+      const paint = () => {
+        idleHandle = undefined;
+        if (job.passage) {
+          if (idlePassage?.key !== job.passage.key) {
+            idlePassage = { key: job.passage.key, rocks: makePassageRocks(job.passage,
+              (points, rough, _amp, seed, span) => game.makeRock(points, rough, seed, span)) };
+          }
+          const { w, h } = job.tile;
+          const pad = passageTileGutter * 2;
+          const image = game.bake(job.key, w + pad, h + pad, () =>
+            paintPassageTile(game.ctx, idlePassage.rocks, job.tile, job.passage.wallEnd,
+              (shape, seed, area) => game.paintRock(shape, seed, 0.4, area)), 1);
+          finishArt(job.key, image);
+          return;
+        }
+        if (!fixedStone) {
+          fixedStone = buildStone(stonePolygons(fixedBleed, fixedHalf), fixedBleed);
+          installKelpSolids(fixedStone.solids);
+          workingArt = null;
+          requestArt([job], true);
+          return;
+        }
+        let stone = fixedStone;
+        if (job.index === 8) {
+          if (exitStone?.key !== job.key) {
+            exitStone = { key: job.key, stone: buildStone(stonePolygons(job.bleed, job.half), job.bleed) };
+          }
+          stone = exitStone.stone;
+        }
+        const tile = job.lamp ? null : tileBounds(job.index, job.bleed);
+        const image = tile ? game.bake(`shark-cave-stone:${job.key}`, tile.w + stonePad * 2,
+          tile.h + stonePad * 2, () => paintTile(game.ctx, stone, tile,
+            (shape, area) => game.paintRock(shape, 41, 0.4, area)), 1)
+          : game.bake(`shark-cave-light:${job.key}`, job.lamp.radius * 2, job.lamp.radius * 2,
+            () => paintLamp(game.ctx, stone, job.lamp), 0.5);
+        finishArt(job.key, image);
+      };
+      idleHandle = window.requestIdleCallback ? requestIdleCallback(paint, { timeout: 180 }) : setTimeout(paint, 24);
+    }
+
+    function requestArt(jobs, priority = false) {
+      if (artWorker === undefined) artWorker = startArtWorker();
+      const next = [];
+      for (const job of jobs) {
+        if (job.passage && job.passage.key !== passageArtKey) {
+          passageArtKey = job.passage.key;
+          for (const [key, image] of caveArt) {
+            if (!key.startsWith('passage:')) continue;
+            image.close?.();
+            caveArt.delete(key);
+            artReadyAt.delete(key);
+          }
+          for (const key of pendingArt.keys()) if (key.startsWith('passage:')) pendingArt.delete(key);
+        }
+        if (job.index === 8 && job.key !== exitArtKey) {
+          caveArt.get(exitArtKey)?.close?.();
+          caveArt.delete(exitArtKey);
+          artReadyAt.delete(exitArtKey);
+          pendingArt.delete(exitArtKey);
+          exitArtKey = job.key;
+        }
+        if (job.key === workingArt?.key || caveArt.has(job.key) || (!priority && pendingArt.has(job.key))) continue;
+        pendingArt.delete(job.key);
+        next.push(job);
+      }
+      if (priority && next.length) {
+        const current = [...pendingArt.values()];
+        pendingArt.clear();
+        for (const job of next.concat(current)) pendingArt.set(job.key, job);
+      } else {
+        for (const job of next) pendingArt.set(job.key, job);
+      }
+      runArtQueue();
+    }
+
+    function warmCaveArt() {
+      const fixtures = lampFixtures();
+      const jobs = [-1, ...roomPlans.keys()].flatMap(index => [
+        tileRequest(index),
+        ...fixtures.filter(lamp => roomAt(lamp) === index).map(lampRequest)
+      ]);
+      if (artWorker !== null && !navEdges.has(28)) {
+        const firstInnerRoom = jobs.findIndex(job => job.index === 2);
+        jobs.splice(firstInnerRoom, 0, { key: 'nav', nav: true });
+      }
+      requestArt(jobs);
+    }
+
+    function lamps(ctx, run) {
+      const bounds = { left: run.camera - 2, top: run.cameraY - 2,
+        right: run.camera + width + 2, bottom: run.cameraY + height + 2 };
+      for (const lamp of run.lamps) {
+        if (!lamp.hp || !inView(run, lamp.x, lamp.y, lamp.radius)) continue;
+        const job = lampRequest(lamp);
+        const image = caveArt.get(job.key);
+        const { x, y, radius } = lamp;
+        const opacity = artOpacity(job.key);
+        if (opacity < 1) {
+          if (!image) requestArt([job]);
+          ctx.save();
+          ctx.globalAlpha *= 1 - opacity;
+          const glow = ctx.createRadialGradient(x, y, 5, x, y, 85);
+          glow.addColorStop(0, '#e8bb7c64');
+          glow.addColorStop(1, '#e8bb7c00');
+          oval(ctx, x, y, 85, 85, glow);
+          ctx.restore();
+        }
+        if (image) {
+          ctx.save();
+          ctx.globalAlpha *= opacity;
+          stampVisible(ctx, image, x - radius, y - radius, radius * 2, radius * 2, bounds, 0, 0.5);
+          ctx.restore();
+        }
+      }
+    }
+
+    function kelpRoot(x, floor, solids) {
+      if (!containsSolid(solids, x, floor)) return null;
+      let root = floor;
+      while (root > floor - 125 && containsSolid(solids, x, root - 3)) root -= 3;
+      return root + 3;
+    }
+
+    function plantedKelp() {
+      const solids = rootSolids ?? fallbackStone({}).solids;
+      return kelpBeds.flatMap(([start, end, base]) => {
+        const floor = base + 27.5;
+        return [false, true].flatMap(foreground => {
+          const offset = foreground ? 9 : 0;
+          const plants = [];
+          for (let i = 0; start + i * 17 + offset <= end; i++) {
+            const x = start + i * 17 + offset + rand(-5, 5);
+            const root = kelpRoot(x, floor, solids);
+            if (root === null) continue;
+            const top = root - rand(89, 186);
+            const leaves = Array.from({ length: Math.floor(rand(3, 7)) }, () => ({
+              at: rand(0.15, 0.9), side: rand(0, 1) < 0.5 ? -1 : 1, length: rand(12, 31), width: rand(4, 10)
+            }));
+            plants.push({ x, top, base: root, floor, foreground, leaves, bend: 0, lean: rand(-15, 15),
+              phase: rand(0, Math.PI * 2), sway: rand(5, 12), rate: rand(0.65, 1.3), thickness: rand(2, 5) });
+          }
+          return plants;
+        });
+      });
+    }
+
+    function updateKelp(run, dt) {
+      const live = [run.fish, ...run.enemies.filter(foe => foe.hp)];
+      const swimmers = live.filter(swimmer => inView(run, swimmer.x, swimmer.y, 215));
+      for (const plant of run.kelp) {
+        if (!inView(run, plant.x, plant.base, 210)) continue;
+        let push = 0;
+        for (const swimmer of swimmers) {
+          const reach = swimmer.kind === 'shark' ? 105 : 58;
+          const dx = plant.x - swimmer.x;
+          if (Math.abs(dx) < reach && swimmer.y > plant.top - 15 && swimmer.y < plant.base + 23) {
+            const vx = (swimmer.x - (swimmer.kelpX ?? swimmer.x)) / dt;
+            const vy = (swimmer.y - (swimmer.kelpY ?? swimmer.y)) / dt;
+            const speed = vx + Math.sign(dx) * Math.abs(vy) * 0.55;
+            push += clamp(speed / 8, -36, 36) * (1 - Math.abs(dx) / reach);
+          }
+        }
+        plant.bend = lerp(plant.bend, clamp(push, -39, 39), 1 - Math.exp(-(push ? 8 : 3.5) * dt));
+      }
+      for (const swimmer of live) {
+        swimmer.kelpX = swimmer.x;
+        swimmer.kelpY = swimmer.y;
+      }
+    }
+
+    function kelp(ctx, run, foreground) {
+      ctx.lineCap = 'round';
+      for (const plant of run.kelp) {
+        const { x, top, base, foreground: front } = plant;
+        if (front !== foreground || !inView(run, x, base, 205)) continue;
+        const sway = plant.lean + Math.sin(run.time * plant.rate + plant.phase) * plant.sway + plant.bend;
+        const stemX = at => x + sway * at ** 2;
+        const stemY = at => lerp(base, top, at);
+        ctx.strokeStyle = foreground ? '#214d48' : '#173939';
+        ctx.lineWidth = plant.thickness;
+        ctx.beginPath();
+        ctx.moveTo(x, base);
+        ctx.quadraticCurveTo(x, stemY(0.5), stemX(1), top);
+        ctx.stroke();
+        for (const { at, side, length, width: leafWidth } of plant.leaves) {
+          const leafX = stemX(at);
+          const leafY = stemY(at);
+          const tipX = leafX + side * length + sway * 0.16;
+          const tipY = leafY - length * 0.67;
+          ctx.fillStyle = foreground ? (side > 0 ? '#276056' : '#214d43') : '#215049';
+          ctx.beginPath();
+          ctx.moveTo(leafX, leafY);
+          ctx.quadraticCurveTo(tipX + side * leafWidth, leafY - 2, tipX, tipY);
+          ctx.quadraticCurveTo(leafX + side * leafWidth * 0.55, tipY - 2, leafX, leafY);
+          ctx.fill();
+        }
+      }
+    }
+
+    function shell(ctx) {
+      const facets = ctx.createLinearGradient(-19, -19, 20, 23);
+      facets.addColorStop(0, '#fff0ae');
+      facets.addColorStop(0.45, '#deac75');
+      facets.addColorStop(1, '#86516a');
+      ctx.fillStyle = facets;
+      ctx.fill(new Path2D('M 0 -22 Q 10 -18 11 -10 Q 22 -5 20 9 Q 18 23 3 24 Q -15 23 -20 15 Q -25 4 -13 -4 Q -9 -15 0 -22 Z'));
+      ctx.strokeStyle = '#935f68';
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 5; i++) {
+        ctx.lineWidth = i === 0 ? 2.5 : 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, -17);
+        ctx.quadraticCurveTo(-15 + i * 7, -4, -17 + i * 8.5, 15 + Math.sin(i * 0.78) * 5);
+        ctx.stroke();
+      }
+      oval(ctx, 2, 10, 7.5, 5.2, '#fff3bd');
+      oval(ctx, 0, 7, 3.5, 2.8, '#fff9df');
+    }
+
+    let shards;
+    function lampPieces() {
+      return shards ??= Array.from({ length: 6 }, (_, i) => game.capture(54, 54, () => {
+        const ctx = game.ctx;
+        ctx.translate(27, 27);
+        const angle = i * Math.PI / 3;
+        ctx.beginPath();
+        path(ctx, [[0, 0], [Math.cos(angle) * 45, Math.sin(angle) * 45],
+          [Math.cos(angle + Math.PI / 3) * 45, Math.sin(angle + Math.PI / 3) * 45]]);
+        ctx.clip();
+        shell(ctx);
+      }));
+    }
+
+    function ropeFittings(ctx, lamp, tieX, tieY) {
+      ctx.save();
+      const ropeX = lamp.ropeX ?? lamp.mountX;
+      ctx.translate(lamp.mountX, lamp.mountY);
+      ctx.rotate(ropeX === lamp.mountX ? 0 : Math.sign(ropeX - lamp.mountX) * Math.PI / 2);
+      const plate = new Path2D('M -8 -9 L 8 -9 L 10 -4 L 7 6 L 0 11 L -7 6 L -10 -4 Z');
+      ctx.fillStyle = '#332630';
+      ctx.fill(plate);
+      ctx.strokeStyle = '#a67a53';
+      ctx.lineWidth = 1.8;
+      ctx.stroke(plate);
+      for (const x of [-5, 5]) oval(ctx, x, -5, 1.5, 1.5, '#ccaa70');
+      ctx.strokeStyle = '#dfba7f';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 3, 3.6, 4.6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      if (ropeX !== lamp.mountX) {
+        ctx.strokeStyle = '#9f7658';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(lamp.mountX, lamp.mountY + 7);
+        ctx.quadraticCurveTo(ropeX, lamp.mountY + 9, ropeX, lamp.mountY);
+        ctx.stroke();
+        oval(ctx, ropeX, lamp.mountY + 1, 3.7, 4.5, '#b89061');
+      }
+      ctx.save();
+      ctx.translate(tieX, tieY);
+      ctx.fillStyle = '#4a332e';
+      ctx.beginPath(); ctx.roundRect(-4.5, -4, 9, 7, 2.5); ctx.fill();
+      ctx.strokeStyle = '#d5ae72';
+      ctx.lineWidth = 1.25;
+      for (const offset of [-2.5, 0, 2.5]) {
+        ctx.beginPath(); ctx.moveTo(-4, offset); ctx.lineTo(4, offset + 1); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function lampTilt(lamp, time) {
+      return Math.sin(time * 1.35 + lamp.x * 0.13) * 0.11 + Math.sin(time * 0.72 + lamp.y) * 0.045;
+    }
+
+    function props(ctx, run) {
+      for (const lamp of run.lamps) {
+        if (!inView(run, lamp.x, lamp.y, 275)) continue;
+        const tilt = lamp.hp ? lampTilt(lamp, run.time) : lamp.breakTilt ?? 0;
+        const x = lamp.x + 35 * Math.sin(tilt);
+        const y = lamp.y - 10 * (1 - Math.cos(tilt));
+        const tieX = x + 21 * Math.sin(tilt);
+        const tieY = y - 21 * Math.cos(tilt);
+        const ropeX = lamp.ropeX ?? lamp.mountX;
+        const drop = Math.max(0, tieY - lamp.mountY);
+        const sway = 8 * Math.sin(run.time * 1.15 + lamp.y * 0.03);
+        ctx.save();
+        ctx.strokeStyle = '#29232c';
+        ctx.lineWidth = 4;
+        const hook = new Path2D();
+        hook.moveTo(ropeX, lamp.mountY);
+        hook.bezierCurveTo(ropeX + sway, lamp.mountY + drop * 0.38,
+          tieX - 9 * Math.sin(tilt), tieY - drop * 0.28, tieX, tieY);
+        ctx.stroke(hook);
+        ctx.strokeStyle = '#a78054';
+        ctx.lineWidth = 2.2;
+        ctx.stroke(hook);
+        ctx.strokeStyle = '#d3ae79';
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([1.5, 3]);
+        ctx.stroke(hook);
+        ctx.setLineDash([]);
+        ropeFittings(ctx, lamp, tieX, tieY);
+        if (lamp.hp) {
+          ctx.translate(x, y);
+          ctx.rotate(tilt);
+          shell(ctx);
+        } else {
+          const age = run.time - lamp.brokenAt;
+          if (age < 0.85) {
+            ctx.globalAlpha = 1 - age / 0.85;
+            for (const { image, vx, vy, spin } of lamp.shards) {
+              ctx.save();
+              ctx.translate(x + vx * age, y + vy * age + 32 * age ** 2);
+              ctx.rotate(lamp.breakTilt + spin * age);
+              ctx.drawImage(image, -27, -27, 54, 54);
+              ctx.restore();
+            }
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    function gate(ctx, run) {
+      if (!inView(run, door.x, door.y, 90)) return;
+      const open = run.revisit || ['exit-open', 'exit-tunnel'].includes(run.phase) ? 1 : run.phase === 'unlock'
+        ? smooth(clamp(run.elapsed / door.unlockTime, 0, 1)) : 0;
+      if (open === 1) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(door.x - 30, door.top - 7, 60, door.bottom - door.top + 14);
+      ctx.clip();
+      ctx.translate(door.x, door.bottom - open * 150);
+      // A chain lifts the counterweighted grille into a recess in the rock.
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#ad9675';
+      for (let y = -174; y < -126; y += 9) {
+        ctx.beginPath(); ctx.ellipse(0, y, 3, 5, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+      for (const x of [-15, 0, 15]) {
+        const bar = new Path2D(`M ${x - 4} -128 h 8 v 111 l -4 12 -4 -12 Z`);
+        ctx.fillStyle = '#535059';
+        ctx.fill(bar);
+        ctx.strokeStyle = '#22202b';
+        ctx.lineWidth = 2;
+        ctx.stroke(bar);
+        ctx.fillStyle = '#83717a';
+        ctx.fillRect(x - 3, -126, 2, 106);
+      }
+      for (const y of [-122, -75, -31]) {
+        ctx.fillStyle = '#795f4a';
+        ctx.beginPath(); ctx.roundRect(-24, y, 48, 11, 3); ctx.fill();
+        for (const x of [-16, 16]) oval(ctx, x, y + 5, 2.2, 2.2, '#c0a480');
+      }
+      oval(ctx, 0, -68, 12, 13, '#ad8b59');
+      oval(ctx, 0, -70, 3, 4, '#25232b');
+      ctx.fillStyle = '#25232b';
+      ctx.fillRect(-2, -71, 4, 9);
+      ctx.restore();
+    }
+
+    function paintFish(ctx, fish, len = fishLength) {
+      ctx.save();
+      const facing = fish.facing;
+      const angle = facing > 0 ? fish.angle : fish.angle - Math.PI;
+      ctx.translate(fish.x, fish.y);
+      const aspect = (game.view.w / width) / (game.view.h / height);
+      ctx.scale(1, aspect);
+      const screenAngle = Math.atan2(Math.sin(angle) / aspect, Math.cos(angle));
+      game.paintFish(0, 0, screenAngle, facing, len, 'tricorn', 0, fish.dash ? 1.5 : fish.effort ?? 0.9,
+        fish.hidden);
+      ctx.restore();
+    }
+
+    function creature(ctx, foe, time, scale, stretch = 1) {
+      const attack = foe.attack;
+      const sword = foe.kind === 'swordfish';
+      const elapsed = time - attack?.at;
+      const sad = sword && attack?.kind === 'recoil';
+      const coil = attack?.kind === 'windup' ? attack.coil ?? 0
+        : attack?.kind === 'lunge-approach' ? 1
+        : attack?.kind === 'charge' ? 1 - smooth(clamp(elapsed / 0.2, 0, 1)) : 0;
+      const stroke = attack?.kind === 'charge' ? Math.sin(Math.PI * clamp(elapsed / 0.25, 0, 1)) : 0;
+      const bank = foe.bank ?? Math.sign(Math.cos(foe.angle));
+      ctx.save();
+      ctx.rotate(foe.angle + (sad ? Math.sin(elapsed * 29) * 0.21 * (1 - elapsed / 0.75) : 0));
+      // The shared shark drawing faces right and the swordfish drawing faces left.
+      ctx.scale(sword ? -1 : 1, bank);
+      ctx.rotate((sword ? -1 : 1) * coil * 0.10);
+      const biting = !sword && ['charge', 'grab'].includes(attack?.kind);
+      const tailBend = -coil * (sword ? 1.75 : 1.5) + stroke * 1.1;
+      game.paintApocCreature(foe.kind, 0, 0, scale, time * (biting ? 2.4 : 1),
+        foe.dead ? 0.11 : biting ? 0.57 + Math.sin(time * 32) * 0.4 : undefined, tailBend, stretch, sad, foe.dead);
+      ctx.restore();
+    }
+
+    function health(ctx, x, y, w, h, value) {
+      ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2);
+      ctx.fillStyle = '#201920'; ctx.fill();
+      if (value <= 0) return;
+      ctx.beginPath(); ctx.roundRect(x + 2, y + 2, (w - 4) * value, h - 4, (h - 4) / 2);
+      ctx.fillStyle = `hsl(${120 * value} 66% 52%)`; ctx.fill();
+    }
+
+    function captureCut(foe, time) {
+      const spin = foe.attack?.kind === 'tail' ? time - foe.attack.at : null;
+      const jelly = foe.kind === 'jelly';
+      const angle = jelly ? 0 : foe.angle + (spin === null ? 0 : spinAngle(spin));
+      const seam = jelly ? 0 : Math.round(rand(-12, 12));
+      const w = 176, h = 104;
+      const bank = foe.bank ?? Math.sign(Math.cos(foe.angle));
+      const pose = { ...foe, angle: 0, bank, dead: true };
+      const scale = foe.kind === 'shark' ? sharkScale : swordScale;
+      const halves = [-1, 1].map(side => game.capture(w * 2, h * 2, () => {
+        const ctx = game.ctx;
+        ctx.translate(w, h);
+        ctx.beginPath();
+        ctx.rect(side < 0 ? -w : seam, -h, side < 0 ? w + seam : w - seam, 2 * h);
+        ctx.clip();
+        if (jelly) game.paintApocCreature('jelly', 0, 0, 1.38, time + foe.homeX * 0.03, undefined, 0, 1, false, true);
+        else creature(ctx, pose, time, scale, spin === null ? 1 : 1 + 0.3 * tailExtension(spin));
+      }));
+      return { at: time, angle, halves, w, h };
+    }
+
+    function spinAngle(age) {
+      if (age < spinStart) return -0.72 * smooth(clamp(age / spinStart, 0, 1));
+      return lerp(-0.72, Math.PI * 2, smooth(clamp((age - spinStart) / (spinEnd - spinStart), 0, 1)));
+    }
+
+    const tailExtension = age => smooth(clamp((age - spinStart + 0.08) / 0.18, 0, 1))
+      * (1 - smooth(clamp((age - spinEnd) / (spinRecovery - spinEnd), 0, 1)));
+
+    function tailTrace(ctx, foe, age) {
+      const end = Math.min(age, spinEnd);
+      if (end <= spinStart) return;
+      ctx.save();
+      ctx.lineCap = 'round';
+      const fade = clamp((spinRecovery - age) / (spinRecovery - spinEnd), 0, 1);
+      for (let i = 0; i < 18; i++) {
+        const t = end - i * 0.014;
+        if (t <= spinStart) break;
+        const start = spinAngle(Math.max(spinStart, t - 0.014));
+        const finish = spinAngle(t);
+        ctx.strokeStyle = `rgba(160,220,224,${0.48 * (1 - i / 18) ** 1.5 * fade})`;
+        ctx.lineWidth = lerp(13, 2, i / 18);
+        ctx.beginPath();
+        const reach = bodyLength(foe) * 0.5 + 15 * tailExtension(t);
+        ctx.arc(0, 0, reach, foe.angle + start + Math.PI, foe.angle + finish + Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function makeRoomForCorpse(run) {
+      const fish = run.fish;
+      const shark = run.shark;
+      if (distance(fish, shark) >= 112) return;
+      // Give the player a clear view of the body and room to line up the dash.
+      const away = heading(shark, fish);
+      for (const offset of [0, Math.PI, Math.PI / 2, -Math.PI / 2]) {
+        const angle = away + offset;
+        const spot = { x: shark.x + Math.cos(angle) * 124, y: shark.y + Math.sin(angle) * 124 };
+        if (spot.x + fishLength * 0.46 > door.x || !clearPath(shark, spot, 17)) continue;
+        fish.x = spot.x;
+        fish.y = spot.y;
+        fish.angle = heading(fish, shark);
+        if (Math.abs(Math.cos(fish.angle)) > 0.1) fish.facing = Math.sign(Math.cos(fish.angle));
+        return;
+      }
+    }
+
+    function floatingShark(run) {
+      const foe = run.shark;
+      const bob = Math.sin((run.time - foe.floatAt) * 1.8);
+      return { ...foe, dead: true, y: foe.y + bob * 3.8, bank: -foe.corpseFacing,
+        angle: (foe.corpseFacing < 0 ? Math.PI : 0) + bob * 0.024 };
+    }
+
+    const pennant = new Path2D('M -16 -12 Q 0 -17 16 -12 L 13 5 L 0 13 L -13 5 Z');
+
+    function alarmMark(ctx, foe, y) {
+      if (!foe.awareness) return;
+      const alarmed = foe.awareness === 'alarmed';
+      ctx.save();
+      ctx.translate(foe.x, y);
+      ctx.fillStyle = alarmed ? '#792d31' : '#51402d';
+      ctx.fill(pennant);
+      ctx.strokeStyle = alarmed ? '#f59677' : '#c89254';
+      ctx.lineWidth = 1.6;
+      ctx.stroke(pennant);
+      oval(ctx, -12, -9, 1.3, 1.3, '#ecc485');
+      oval(ctx, 12, -9, 1.3, 1.3, '#ecc485');
+      const ink = alarmed ? '#ffccaf' : '#ffe1a4';
+      label(ctx, alarmed ? '!' : '?', 0, -2, 17, ink);
+      ctx.restore();
+    }
+
+    function enemyDraw(ctx, run, foe) {
+      if (!inView(run, foe.x, foe.y, 200)) return;
+      if (foe.kind === 'jelly' && !foe.cut) {
+        if (foe.fall) {
+          const age = run.time - foe.fall.at;
+          if (age >= 2.8) return;
+          const turn = smooth(clamp(age / 0.62, 0, 1));
+          ctx.save();
+          ctx.globalAlpha *= 1 - smooth(clamp((age - 0.35) / 2.45, 0, 1));
+          ctx.translate(foe.x + Math.sin(age * 2) * 5, foe.y - 18 * age);
+          ctx.rotate(Math.PI * turn);
+          game.paintApocCreature('jelly', 0, 0, lerp(1.38, 1.24, turn),
+            foe.fall.at + foe.homeX * 0.03, undefined, 0, 1, false, true);
+          ctx.restore();
+          return;
+        }
+        if (!foe.hp) return;
+        ctx.save();
+        if (foe.hurt > run.time) ctx.filter = 'brightness(1.45)';
+        game.paintApocCreature('jelly', foe.x, foe.y, 1.38, run.time + foe.homeX * 0.03);
+        ctx.restore();
+        alarmMark(ctx, foe, foe.y - 48);
+        if (foe.hp < foe.maxHp || foe.awareness) health(ctx, foe.x - 23, foe.y - 34, 46, 7, foe.hp / foe.maxHp);
+        return;
+      }
+      const shark = foe.kind === 'shark';
+      const scale = shark ? sharkScale : swordScale;
+      const cut = foe.cut;
+      if (cut) {
+        const age = run.time - cut.at;
+        if (age > 1.55) return;
+        for (let i = 0; i < 2; i++) {
+          const side = i * 2 - 1;
+          const spread = side * age * 66;
+          ctx.save();
+          ctx.globalAlpha = 1 - age / 1.55;
+          ctx.translate(foe.x + Math.cos(cut.angle) * spread, (cut.y ?? foe.y) + age * 39 + Math.sin(cut.angle) * spread);
+          ctx.rotate(cut.angle + side * age * 0.63);
+          ctx.drawImage(cut.halves[i], -cut.w, -cut.h, cut.w * 2, cut.h * 2);
+          ctx.restore();
+        }
+        return;
+      }
+      if (foe.fall) {
+        const age = run.time - foe.fall.at;
+        if (age >= 2.8) return;
+        const turn = smooth(clamp(age / 0.48, 0, 1));
+        ctx.save();
+        ctx.globalAlpha = 1 - smooth(clamp((age - 0.35) / 2.45, 0, 1));
+        ctx.translate(foe.x, foe.y - 19 * age);
+        creature(ctx, { ...foe, dead: true, angle: foe.fall.angle + Math.sin(turn * Math.PI) * .28,
+          bank: foe.fall.bank * Math.cos(turn * Math.PI) }, run.time, scale);
+        ctx.restore();
+        return;
+      }
+      if (!foe.hp && run.phase !== 'warp') {
+        if (foe === run.shark && run.awaitingKey) {
+          const corpse = floatingShark(run);
+          ctx.save();
+          ctx.translate(corpse.x, corpse.y);
+          creature(ctx, corpse, run.time, sharkScale);
+          ctx.restore();
+        }
+        return;
+      }
+      ctx.save();
+      ctx.translate(foe.x, foe.y);
+      if (!shark && foe.attack?.kind === 'charge') {
+        const age = run.time - foe.attack.at;
+        ctx.save();
+        ctx.rotate(foe.angle);
+        for (let i = 0; i < 3; i++) {
+          const y = (i - 1) * 15;
+          const from = -58 - i * 12;
+          ctx.strokeStyle = `rgba(172,225,223,${0.32 * smooth(clamp(age / 0.1, 0, 1))})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(from, y);
+          ctx.quadraticCurveTo(from - 22, y * 1.15, from - 54, y * 1.85);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      if (foe.hurt > run.time) ctx.filter = 'brightness(1.55)';
+      const spin = foe.attack?.kind === 'tail' ? run.time - foe.attack.at : null;
+      if (spin !== null) {
+        tailTrace(ctx, foe, spin);
+        ctx.rotate(spinAngle(spin));
+      }
+      const stretch = spin !== null ? 1 + 0.3 * tailExtension(spin) : 1;
+      creature(ctx, foe, run.time, scale, stretch);
+      ctx.restore();
+      alarmMark(ctx, foe, shark ? foe.y - 80 : foe.y - 47);
+      if (foe.hp && (foe.hp < foe.maxHp || foe.awareness)) {
+        health(ctx, foe.x - (shark ? 38 : 24), foe.y - (shark ? 66 : 30), shark ? 76 : 48, 7, foe.hp / foe.maxHp);
+      }
+    }
+
+    function cones(ctx, run) {
+      if (!game.testBuild || run.phase !== 'play') return;
+      for (const foe of run.enemies) {
+        if (!foe.hp || !inView(run, foe.x, foe.y, 180)) continue;
+        const revision = run.lightRevision ?? 0;
+        const invalid = !foe.cone || foe.coneAwareness !== foe.awareness || foe.coneLights !== revision;
+        if (invalid || run.time >= foe.coneAt) {
+          const reach = visionRange(run, foe);
+          const half = foe.kind === 'jelly' ? Math.PI : visionHalfAngle(foe);
+          foe.cone = sightShape(foe, reach, half === Math.PI ? -half : foe.angle - half, half * 2);
+          const offset = foe.coneOffset ?? 0;
+          foe.coneAt = (Math.floor((run.time - offset) / 0.12) + 1) * 0.12 + offset;
+          foe.coneAwareness = foe.awareness;
+          foe.coneLights = revision;
+        }
+        ctx.fillStyle = foe.awareness === 'alarmed' ? '#ed795638' :
+          foe.awareness === 'suspicious' ? '#dbb76832' : '#7ac9b025';
+        ctx.fill(foe.cone);
+      }
+    }
+
+    function keyIcon(ctx, x, y) {
+      ctx.strokeStyle = '#ffdf79';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(x - 10, y, 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x - 4, y); ctx.lineTo(x + 12, y);
+      ctx.lineTo(x + 12, y + 5); ctx.moveTo(x + 6, y); ctx.lineTo(x + 6, y + 4); ctx.stroke();
+    }
+
+    const upperMouth = upperHatchY - 24;
+    const mouthHalf = hatchWidth / 2;
+    const joinDepth = 92;
+    const tileTop = upperMouth - 24;
+    const passageLeft = shaftX - width;
+    const passageRight = entranceX + width;
+    const passageTileSize = 640;
+    const passageTileGutter = 2;
+    let passageLayout;
+    function entranceLayout() {
+      const shaftWidth = shaftHalfWidth();
+      const half = tunnelHalfHeight(), amp = game.rockAmplitude();
+      const key = `${shaftWidth}:${half}:${amp}`;
+      if (passageLayout?.key === key) return passageLayout;
+      const passageCeiling = bendY - half;
+      const passageFloor = bendY + half;
+      const passageRock = [
+        [[passageLeft, wallEnd + joinDepth], [passageLeft, upperMouth], [shaftX - mouthHalf - 48, upperMouth],
+          [shaftX - mouthHalf, upperHatchY + 8], [shaftX - mouthHalf, upperHatchY + 80],
+          [shaftX - shaftWidth, upperHatchY + 150], [shaftX - shaftWidth, passageFloor],
+          [entranceX - shaftWidth, passageFloor], [entranceX - shaftWidth, wallEnd - 150],
+          [entranceX - mouthHalf, wallEnd - 80], [entranceX - mouthHalf, wallEnd + joinDepth]],
+        [[passageRight, wallEnd + joinDepth], [entranceX + mouthHalf, wallEnd + joinDepth], [entranceX + mouthHalf, wallEnd - 80],
+          [entranceX + shaftWidth, wallEnd - 150], [entranceX + shaftWidth, passageCeiling],
+          [shaftX + shaftWidth, passageCeiling], [shaftX + shaftWidth, upperHatchY + 150],
+          [shaftX + mouthHalf, upperHatchY + 80], [shaftX + mouthHalf, upperHatchY + 8],
+          [shaftX + mouthHalf + 48, upperMouth], [passageRight, upperMouth]]
+      ];
+      const passage = { key, polygons: passageRock, amp, span: [passageLeft, passageRight], wallEnd };
+      passageLayout = { passage, key, outline: solidOutline(passageRock), tiles: [] };
+      for (let x = passageLeft; x < passageRight; x += passageTileSize) {
+        for (let y = tileTop; y < wallEnd + joinDepth; y += passageTileSize) {
+          passageLayout.tiles.push({ x, y, w: Math.min(passageTileSize, passageRight - x),
+            h: Math.min(passageTileSize, wallEnd + joinDepth - y) });
+        }
+      }
+      const distanceToHatch = ({ x, y, w, h }) => Math.hypot(x + w / 2 - entranceX, y + h / 2 - wallEnd);
+      passageLayout.tiles.sort((a, b) => distanceToHatch(a) - distanceToHatch(b));
+      return passageLayout;
+    }
+
+    function makePassageRocks(passage, shape) {
+      return passage.polygons.map((points, i) => {
+        const seed = i ? 12 : 9;
+        const join = i ? 1 : points.length - 1;
+        const rough = points.map((_, n) => n > 0 && n < points.length - 1 && n !== join);
+        return { rock: shape(points, rough, passage.amp, seed, passage.span), seed };
+      });
+    }
+
+    function paintPassageTile(ctx, rocks, tile, end, painter) {
+      const { x, y, w, h } = tile;
+      const pad = passageTileGutter;
+      const area = { x: x - pad, y: y - pad, w: w + pad * 2, h: h + pad * 2 };
+      ctx.translate(-area.x, -area.y);
+      for (const { rock, seed } of rocks) painter(rock, seed, area, ctx);
+      if (area.y + area.h <= end) return;
+      const bottom = rocks[0].rock.pts[0][1];
+      const fade = ctx.createLinearGradient(0, end, 0, bottom);
+      fade.addColorStop(0, 'transparent');
+      fade.addColorStop(1, '#000');
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = fade;
+      ctx.fillRect(area.x, end, area.w, bottom - end);
+    }
+
+    const passageJob = (layout, tile) =>
+      ({ key: `passage:${layout.key}:${tile.x}:${tile.y}`, passage: layout.passage, tile });
+
+    function paintEntrance(ctx, dx, dy, left, w, top, h) {
+      const layout = entranceLayout();
+      const bounds = { left, top, right: left + w, bottom: top + h };
+      for (const tile of layout.tiles) {
+        const x = tile.x + dx, y = tile.y + dy;
+        if (x >= bounds.right || x + tile.w <= left || y >= bounds.bottom || y + tile.h <= top) continue;
+        const job = passageJob(layout, tile);
+        const image = caveArt.get(job.key);
+        if (image) {
+          stampVisible(ctx, image, x, y, tile.w, tile.h, bounds, passageTileGutter);
+        } else {
+          requestArt([job], true);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(x, y, tile.w, tile.h);
+          ctx.clip();
+          ctx.translate(dx, dy);
+          const fade = ctx.createLinearGradient(0, wallEnd, 0, wallEnd + joinDepth);
+          fade.addColorStop(0, '#160c13');
+          fade.addColorStop(1, '#160c1300');
+          ctx.fillStyle = fade;
+          ctx.fill(layout.outline);
+          ctx.restore();
+        }
+      }
+    }
+
+    function warmEntrance(priority = false) {
+      const layout = entranceLayout();
+      requestArt(layout.tiles.map(tile => passageJob(layout, tile)), priority);
+    }
+
+    const seaStops = [[0, '#071522'], [0.57, '#142e43'], [0.74, '#1d4054'], [1, '#0a1c2a']];
+    const seaTop = fishStart - 250;
+
+    function seaColor(y, alpha, bottom = height) {
+      const t = clamp((y - seaTop) / (bottom - seaTop), 0, 1);
+      const end = seaStops.findIndex(([at], i) => i > 0 && at >= t);
+      const [a, left] = seaStops[end - 1], [b, right] = seaStops[end];
+      return Aquarium.css(Aquarium.mix(left, right, (t - a) / (b - a)), alpha);
+    }
+
+    function passageWater(ctx, offset = 0) {
+      const water = ctx.createLinearGradient(0, upperMouth + offset, 0, wallEnd + offset);
+      water.addColorStop(0, '#122a40');
+      water.addColorStop(0.45, seaColor(bendY));
+      water.addColorStop(1, seaColor(wallEnd));
+      return water;
+    }
+
+    function paintUpperSea(ctx, run, xOffset = 0, yOffset = 0) {
+      const { sea, ox, oy } = seaOffsets();
+      const zoomX = entranceX * (1 - run.zoom);
+      ctx.save();
+      ctx.scale(run.zoom, run.zoom);
+      const scripted = run.phase === 'dive-lead' || run.phase === 'intro';
+      sea.paint(ctx, { camera: { x: run.camera + xOffset + ox - zoomX / run.zoom,
+        y: run.cameraY + yOffset + oy }, time: run.time, waveOffset: run.waveOffset, splash: run.seaSplash },
+      { floor: false, walls: !scripted, lights: run.phase === 'hatch', particles: run.phase === 'dive-lead' ? clamp(run.elapsed / 0.8, 0, 1) : 1,
+        w: width / run.zoom, h: height / run.zoom });
+      ctx.restore();
+    }
+
+    function world(ctx, run, paintPlayer = true, bounds) {
+      const entrance = openingPhases.includes(run.phase);
+      if (entrance) paintUpperSea(ctx, run);
+      ctx.save();
+      const zoomX = entranceX * (1 - run.zoom);
+      ctx.translate(zoomX, 0);
+      ctx.scale(run.zoom, run.zoom);
+      ctx.translate(-run.camera, -run.cameraY);
+      if (!entrance) {
+        const sea = ctx.createLinearGradient(0, seaTop, 0, mapHeight);
+        for (const [position, color] of seaStops) sea.addColorStop(position, color);
+        ctx.fillStyle = sea;
+        if (bounds) {
+          const left = Math.max(0, bounds.left), top = Math.max(wallEnd, bounds.top);
+          ctx.fillRect(left, top, Math.min(mapWidth, bounds.right) - left, Math.min(mapHeight, bounds.bottom) - top);
+        } else {
+          ctx.fillRect(run.camera - zoomX / run.zoom,
+            run.cameraY - 1, width / run.zoom, height / run.zoom + 2);
+        }
+        for (let i = 0; i < 410; i++) {
+          const x = (i * 173 + run.time * (2 + i % 4)) % mapWidth;
+          const y = (i * 97 % (mapHeight + 190)) - 190 + Math.sin(i + run.time) * 7;
+          if (!inView(run, x, y, 3)) continue;
+          oval(ctx, x, y, 1.2, 1.2, '#aad7de39');
+        }
+      }
+      if (entrance) {
+        const offsetX = entranceX - shaftX, offsetY = hatchY - upperHatchY;
+        ctx.fillStyle = passageWater(ctx, offsetY);
+        ctx.fillRect(passageLeft + offsetX, hatchY - 24, passageRight - passageLeft, wallEnd - upperMouth);
+        if (run.phase === 'hatch' && run.hatchHits === 3) game.mouthLight(entranceX, hatchY + 8, 175);
+        paintEntrance(ctx, offsetX, offsetY, run.camera - zoomX / run.zoom, width / run.zoom, run.cameraY, height / run.zoom);
+        if (run.phase === 'dive-lead' || (run.phase === 'intro' && run.elapsed < 3.04)) {
+          const chaseTime = run.phase === 'dive-lead' ? 0 : run.elapsed;
+          const dive = Math.max(0, chaseTime - chaseSeconds);
+          ctx.save();
+          ctx.translate(entranceX, sharkStart + sharkSwimSpeed * chaseTime + 85 * dive ** 2);
+          creature(ctx, { kind: 'shark', angle: Math.PI / 2, bank: 0.55 }, run.time, sharkScale);
+          ctx.restore();
+        }
+        if (run.hatchHits < 3) drawHatch(ctx, run.hatch, run.hatchHits);
+        for (const bubble of run.chaseBubbles ?? []) {
+          const age = run.time - bubble.at;
+          if (age >= 1.4) continue;
+          ctx.beginPath();
+          ctx.arc(bubble.x, bubble.y - age * 61, bubble.radius + age, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(226,250,255,${0.48 * (1 - age / 1.4)})`;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        if (paintPlayer) {
+          const speed = Math.hypot(run.fish.vx, run.fish.vy);
+          paintFish(ctx, { ...run.fish, effort: 0.85 + Math.min(0.65, speed / 650) });
+        }
+        drawBursts(ctx, run);
+        ctx.restore();
+        return;
+      }
+      if (run.phase === 'play' && inView(run, entranceX, 52, 166)) {
+        const light = smooth(clamp(run.elapsed / .6, 0, 1));
+        game.mouthLight(entranceX, 52, 166, light);
+      }
+      if (inView(run, mapWidth, door.y, exitGlowReach) &&
+          ((run.revisit && run.phase === 'play') || run.phase === 'exit-open')) {
+        game.mouthLight(mapWidth, door.y, exitGlowReach);
+      }
+      ctx.save();
+      if (run.chamber === 8) ctx.globalAlpha *= 1 - smooth(clamp((run.fish.x - (door.x - 185)) / 185, 0, 1));
+      lamps(ctx, run);
+      cones(ctx, run);
+      ctx.restore();
+      kelp(ctx, run, false);
+      paintChambers(ctx, run, bounds);
+      gate(ctx, run);
+      props(ctx, run);
+      paintShots(ctx, run);
+      for (const foe of run.enemies) enemyDraw(ctx, run, foe);
+      const dashTrail = run.fish.dash?.until > run.time && !(run.fish.dodge?.until > run.time)
+        ? run.fish.dash.trail : null;
+      if (dashTrail?.length) {
+        ctx.save();
+        for (let i = 0; i < dashTrail.length; i++) {
+          const pose = dashTrail[i];
+          if (distance(pose, run.fish) < 7) continue;
+          ctx.globalAlpha = lerp(0.06, 0.19, (i + 1) / dashTrail.length);
+          paintFish(ctx, pose);
+        }
+        ctx.restore();
+      }
+      if (paintPlayer) paintFish(ctx, run.fish);
+      kelp(ctx, run, true);
+      drawBursts(ctx, run);
+      if (run.keyPickup) {
+        const { x, y, age } = run.keyPickup;
+        const t = clamp(age / keyPickupTime, 0, 1);
+        const arrive = smooth(t);
+        const px = lerp(x, run.fish.x, arrive);
+        const py = lerp(y, run.fish.y - 37, arrive) - 58 * Math.sin(t * Math.PI);
+        const glow = ctx.createRadialGradient(px, py, 0, px, py, 44);
+        glow.addColorStop(0, `rgba(255,211,106,${0.7 * Math.sin(t * Math.PI)})`);
+        glow.addColorStop(1, 'rgba(255,211,106,0)');
+        oval(ctx, px, py, 44, 44, glow);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(1 + 0.55 * Math.sin(t * Math.PI), 1 + 0.55 * Math.sin(t * Math.PI));
+        ctx.rotate(Math.PI * 2 * arrive);
+        ctx.globalAlpha = clamp(t * 10, 0, 1);
+        keyIcon(ctx, 0, 0);
+        ctx.restore();
+      } else if (run.key && run.phase === 'play') keyIcon(ctx, run.fish.x, run.fish.y - 37);
+      if (run.phase === 'play') guardSpeech(ctx, run);
+      ctx.restore();
+    }
+
+    function guardSpeech(ctx, run) {
+      for (const talk of run.talks) {
+        if (!talk.visible) continue;
+        const [speaker, line] = talk.lines[talk.line];
+        const actor = talk.actors[speaker];
+        if (!inView(run, actor.x, actor.y, 18) || !canSee(run.fish, actor)) continue;
+        ctx.save();
+        ctx.font = '600 18px Archivo, sans-serif';
+        const rows = [];
+        let text = '';
+        for (const word of line.split(' ')) {
+          const candidate = text ? text + ' ' + word : word;
+          if (text && ctx.measureText(candidate).width > 290) {
+            rows.push(text);
+            text = word;
+          } else text = candidate;
+        }
+        rows.push(text);
+        const w = Math.max(54, ...rows.map(row => ctx.measureText(row).width + 30));
+        const h = 18 + rows.length * 22;
+        const x = clamp(actor.x - w / 2, run.camera + 12, run.camera + width - w - 12);
+        const y = clamp(actor.y - h - 52, run.cameraY + 12, run.cameraY + height - h - 24);
+        const tail = clamp(actor.x, x + 18, x + w - 18);
+        ctx.globalAlpha = smooth(clamp(talk.age / 0.14, 0, 1));
+        ctx.fillStyle = '#fff9e9';
+        ctx.strokeStyle = '#546d77';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, 13);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(tail - 7, y + h - 1);
+        ctx.lineTo(clamp(actor.x, tail - 17, tail + 17), y + h + 12);
+        ctx.lineTo(tail + 7, y + h - 1);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#26353e';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        rows.forEach((row, i) => ctx.fillText(row, x + w / 2, y + 20 + i * 22));
+        ctx.restore();
+      }
+    }
+
+    function paintShots(ctx, run) {
+      for (const shot of run.shots) {
+        oval(ctx, shot.x - shot.dx * 11, shot.y - shot.dy * 11, 5, 5, '#69bbc45c');
+        oval(ctx, shot.x, shot.y, 9, 9, '#9ad8dba3');
+        oval(ctx, shot.x - 2, shot.y - 3, 2.5, 2.5, '#e5fcf4');
+      }
+    }
+
+    function drawLampRoom(ctx, run, inTransit) {
+      const lamp = run.finalLamp;
+      lamp.mountY = game.borderTop() * height / game.view.h;
+      if (lamp.hp) {
+        const glow = ctx.createRadialGradient(lamp.x, lamp.y, 12, lamp.x, lamp.y, lamp.radius);
+        glow.addColorStop(0, '#f9d59a80');
+        glow.addColorStop(1, '#d5a67e00');
+        oval(ctx, lamp.x, lamp.y, lamp.radius, lamp.radius, glow);
+      }
+      props(ctx, run);
+      paintShots(ctx, run);
+      drawBursts(ctx, run);
+      if (!inTransit) paintFish(ctx, run.fish);
+    }
+
+    function drawBursts(ctx, run) {
+      for (const effect of run.bursts) {
+        const t = run.time - effect.at;
+        if (t < 0 || t >= 0.95) continue;
+        ctx.save();
+        if (effect.blood) {
+          const drift = (1 - Math.exp(-2.8 * t)) / 2.8;
+          ctx.globalAlpha = 0.28 * (1 - t / 0.95) ** 2;
+          oval(ctx, effect.x, effect.y - t * 12, 13 + 57 * t, 8 + 32 * t, '#8c2544');
+          ctx.globalAlpha = 0.86 * (1 - t / 0.95);
+          for (const drop of effect.particles) {
+            const x = effect.x + drop.vx * drift, y = effect.y + drop.vy * drift - 13 * t;
+            const stretch = 1 + Math.hypot(drop.vx, drop.vy) / 82 * Math.exp(-7 * t);
+            ctx.beginPath();
+            ctx.ellipse(x, y, drop.r * stretch, drop.r * 0.75, Math.atan2(drop.vy, drop.vx), 0, Math.PI * 2);
+            ctx.fillStyle = drop.shade;
+            ctx.fill();
+          }
+        } else {
+          ctx.globalAlpha = (1 - t / 0.95) * 0.8;
+          for (const drop of effect.particles) oval(ctx, effect.x + drop.vx * t, effect.y + drop.vy * t,
+            drop.r * (1 + t * 0.7), drop.r * (0.6 + t), effect.color);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawHatch(ctx, closed, hits) {
+      ctx.save();
+      ctx.translate(hatchX, hatchY);
+      ctx.rotate(lerp(-Math.PI / 2, 0, closed));
+      ctx.fillStyle = '#261d20';
+      ctx.beginPath(); ctx.roundRect(-5, -12, hatchWidth + 8, 24, 4); ctx.fill();
+      ctx.fillStyle = '#442d24'; ctx.fillRect(-4, -10, hatchWidth + 5, 20);
+      for (let y = -9; y < 9; y += 6) {
+        ctx.fillStyle = y === -3 ? '#795037' : '#926344';
+        ctx.fillRect(0, y, hatchWidth - 2, 5);
+        ctx.strokeStyle = '#b1825a'; ctx.lineWidth = 0.9;
+        ctx.beginPath(); ctx.moveTo(8, y + 2); ctx.bezierCurveTo(35, y, 62, y + 5, 94, y + 1); ctx.stroke();
+      }
+      for (const x of [6, hatchWidth - 15]) {
+        ctx.fillStyle = '#55464a'; ctx.fillRect(x, -11, 8, 22);
+        for (const y of [-6, 6]) oval(ctx, x + 4, y, 1.5, 1.5, '#b69b72');
+      }
+      ctx.strokeStyle = '#2c1c21';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < hits; i++) {
+        const x = 41 + i * 18;
+        ctx.beginPath();
+        ctx.moveTo(x, -10);
+        ctx.lineTo(x + 8, -3);
+        ctx.lineTo(x - 2, 2);
+        ctx.lineTo(x + 9, 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function visionSpeech(ctx, [speaker, line], openness, w = width, h = height) {
+      if (openness <= 0) return;
+      const isFish = speaker === 'Fish';
+      const x = isFish ? 36 : w - 464;
+      ctx.save();
+      ctx.font = '600 18px Archivo, sans-serif';
+      const rows = [];
+      let row = '';
+      for (const word of line.split(' ')) {
+        const candidate = row ? row + ' ' + word : word;
+        if (row && ctx.measureText(candidate).width > 384) {
+          rows.push(row);
+          row = word;
+        } else row = candidate;
+      }
+      if (row) rows.push(row);
+      const boxHeight = Math.max(112, 68 + 26 * rows.length);
+      const y = h - 34 - boxHeight;
+      ctx.globalAlpha = openness;
+      ctx.translate(x + (isFish ? 0 : 428), y + boxHeight);
+      ctx.scale(0.92 + 0.08 * openness, 0.78 + 0.22 * openness);
+      ctx.translate(isFish ? 0 : -428, -boxHeight);
+      ctx.fillStyle = '#fffefa';
+      ctx.strokeStyle = isFish ? '#c76542' : '#537f8d';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.roundRect(0, 0, 428, boxHeight, 18); ctx.fill(); ctx.stroke(); ctx.clip();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = isFish ? '#9c462b' : '#315967';
+      ctx.font = '800 17px Archivo, sans-serif';
+      ctx.fillText(speaker.toUpperCase(), 22, 18);
+      ctx.fillStyle = '#392d2d';
+      ctx.font = '600 18px Archivo, sans-serif';
+      rows.forEach((text, index) => ctx.fillText(text, 22, 49 + index * 26, 384));
+      ctx.restore();
+    }
+
+    function visionGround(ctx, w = width, h = height) {
+      const ground = ctx.createLinearGradient(0, 0, 0, h);
+      ground.addColorStop(0, '#fff'); ground.addColorStop(1, '#e2e4de');
+      ctx.fillStyle = ground; ctx.fillRect(0, 0, w, h);
+    }
+
+    function vision(ctx, run) {
+      const t = run.elapsed;
+      const index = visionLineAt(t);
+      const dash = slashProgress(t);
+      const x = lerp(slashFromX, slashToX, dash);
+      const slashAge = t - slashStart();
+      const contact = slashStart() + visionSlashHold + visionSlashTime * 0.626;
+      const flipped = t >= contact;
+      const turn = smooth(clamp((t - contact) / 0.66, 0, 1));
+      visionGround(ctx);
+      oval(ctx, x, 417, 100, 12, '#c3c2b74f');
+      oval(ctx, 716, 432, 158, 14, '#c3c2b75c');
+      ctx.save();
+      const bob = Math.sin(t * 1.6) * 3 * (1 - turn);
+      ctx.translate(705, 323 + bob + Math.sin(Math.PI * turn) * 9);
+      creature(ctx, { kind: 'shark', dead: flipped, angle: Math.PI, bank: lerp(-1, 1, turn) },
+        run.time * 0.2, sharkScale);
+      ctx.restore();
+      if (slashAge >= visionSlashHold && slashAge < 1.25) {
+        ctx.save();
+        ctx.globalAlpha = 1 - smooth(clamp((slashAge - 0.68) / 0.57, 0, 1));
+        const start = lerp(500, 555, dash);
+        ctx.beginPath();
+        ctx.moveTo(start, 351);
+        ctx.quadraticCurveTo((start + x) / 2, 287, x, 319);
+        ctx.quadraticCurveTo((start + x) / 2, 309, start, 351);
+        ctx.fillStyle = '#fff';
+        if (x > start) ctx.fill();
+        ctx.restore();
+      }
+      if (run.visionBlood) drawBursts(ctx, { time: t, bursts: run.visionBlood });
+      const facesLeft = slashAge >= 0.85;
+      paintFish(ctx, { x, y: 320, facing: facesLeft ? -1 : 1, angle: facesLeft ? Math.PI : 0,
+        effort: dash > 0 && dash < 1 ? 1.65 : 0.9 }, fishLength);
+      if (run.closingLine && t < slashStart()) {
+        const age = run.time - run.closingLine.at;
+        visionSpeech(ctx, dialogue[run.closingLine.index], 1 - smooth(clamp(age / 0.18, 0, 1)));
+      }
+      if (index >= 0 && t < speechEnd()) {
+        const age = index === dialogue.length - 1 ? t - finalLineStart() : (t - visionPause) % lineDuration;
+        const openness = smooth(clamp(Math.min(age / 0.26, (lineDuration - age) / 0.25), 0, 1));
+        visionSpeech(ctx, dialogue[index], openness);
+      }
+      if (index >= 0 && t < speechEnd()) label(ctx, 'Press space to skip', width / 2, height - 15, 15, '#59493c');
+      const fade = Math.max(1 - t / 0.45, smooth(clamp((t - speechEnd()) / visionFade, 0, 1)));
+      if (fade > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${clamp(fade, 0, 1)})`;
+        ctx.fillRect(0, 0, width, height);
+      }
+    }
+
+    const skeleton = new Path2D('M -12 0 Q -24 -5 -36 0 L -48 0 M -48 0 L -55 -8 Q -56 -4 -53 0 Q -56 4 -55 8 Z M -21 -2 Q -25 -8 -29 -9 M -27 -2 Q -31 -6 -35 -7 M -34 -1 Q -38 -5 -41 -5 M -20 0 Q -24 8 -29 10 M -27 0 Q -30 7 -35 8 M -34 0 Q -37 5 -41 6');
+
+    function healthPanel(ctx, hp, x, y, maxHp) {
+      ctx.save();
+      ctx.translate(x, y);
+      const panel = new Path2D('M -188 0 Q -181 -14 -162 -22 H 162 Q 181 -14 188 0 Q 181 14 162 22 H -162 Q -181 14 -188 0 Z');
+      const wood = ctx.createLinearGradient(0, -22, 0, 22);
+      wood.addColorStop(0, '#9b6944');
+      wood.addColorStop(0.47, '#694232');
+      wood.addColorStop(1, '#432930');
+      ctx.fillStyle = wood;
+      ctx.fill(panel);
+      ctx.strokeStyle = '#2b1d24';
+      ctx.lineWidth = 5;
+      ctx.stroke(panel);
+      ctx.strokeStyle = '#d6aa72';
+      ctx.lineWidth = 1.5;
+      ctx.stroke(panel);
+      ctx.strokeStyle = '#a37a52';
+      ctx.lineWidth = 1;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(-133, 15 * side);
+        ctx.quadraticCurveTo(0, 20 * side, 133, 15 * side);
+        ctx.stroke();
+      }
+
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(side * 153, 0);
+        ctx.scale(side, 1);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#3f2828';
+        ctx.lineWidth = 5;
+        ctx.stroke(skeleton);
+        ctx.strokeStyle = '#dbb986';
+        ctx.lineWidth = 2.5;
+        ctx.stroke(skeleton);
+        const skull = new Path2D('M -13 7 Q -19 0 -13 -8 C -7 -17 5 -13 13 -7 L 21 -1 L 18 4 L 12 2 L 8 6 L 5 3 L 0 7 L -3 4 Q 2 12 15 9 L 12 13 Q -4 17 -13 7 Z');
+        ctx.fillStyle = '#dbb986';
+        ctx.fill(skull);
+        ctx.strokeStyle = '#573832';
+        ctx.lineWidth = 1.4;
+        ctx.stroke(skull);
+        ctx.fillStyle = '#4b3030';
+        ctx.fill(new Path2D('M -7 -7 Q 0 -11 6 -5 Q 5 1 -2 1 Q -8 0 -7 -7 Z'));
+        oval(ctx, 13, -2, 1.65, 1.25, '#5c3831');
+        ctx.strokeStyle = '#986343';
+        ctx.lineWidth = 1.3;
+        ctx.lineCap = 'round';
+        ctx.stroke(new Path2D('M -12 -4 Q -15 0 -12 5 M -9 3 L -8 6'));
+        ctx.restore();
+      }
+
+      health(ctx, -95, -11, 190, 22, hp / maxHp);
+      label(ctx, `${Math.ceil(hp)} / ${maxHp} HP`, 0, 0, 14, '#fff6e5');
+      ctx.restore();
+    }
+
+    function hud(ctx, run) {
+      const x = width / 2, y = height - 28;
+      healthPanel(ctx, run.fish.hp, x, y, run.tuning.player_health);
+      if (run.fish.hidden) label(ctx, 'Hidden in kelp', x, y - 34, 15, '#b1d6bd');
+      if (run.awaitingKey) label(ctx, 'Slice him open to get the key.', x, y - 57, 17, '#ffe09a');
+      else if (run.phase === 'exit-open') label(ctx, 'Swim through the open passage', x, y - 57, 17, '#ffe09a');
+      else if (run.key) label(ctx, 'Gold key · Swim to the locked passage', x, y - 57, 17, '#ffe09a');
+      const qte = run.shark.attack;
+      if (qte?.kind === 'tail' && qte.caught && (!qte.swung || run.time - qte.flashAt < 0.21)) {
+        const t = qte.answerTime ?? clamp((run.time - qte.at) / tailImpact, 0, 1);
+        const tint = qte.dodged ? '#80ebae' : '#ff676d';
+        const answered = qte.answerTime !== undefined;
+        const flash = answered ? 1 - clamp((run.time - qte.flashAt) / 0.21, 0, 1) : 0;
+        const qx = clamp(run.fish.x - run.camera, 65, width - 65);
+        const qy = clamp(run.fish.y - run.cameraY - 83, 64, height - 95);
+        if (flash > 0) {
+          ctx.globalAlpha = flash * 0.42;
+          oval(ctx, qx, qy, 46, 46, tint);
+          ctx.globalAlpha = 1;
+        }
+        oval(ctx, qx, qy, 29, 29, '#161f2bd9');
+        ctx.shadowColor = answered ? tint : '#fff'; ctx.shadowBlur = 8;
+        ctx.strokeStyle = answered ? tint : '#fff9e4'; ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.arc(qx, qy, 29, 0, Math.PI * 2); ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = answered ? 1 : clamp(t * 7, 0, 1);
+        ctx.strokeStyle = answered ? tint : '#fff';
+        ctx.beginPath(); ctx.arc(qx, qy, lerp(82, 22, t), 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = 1;
+        label(ctx, qte.key.toUpperCase(), qx, qy, 25, answered ? tint : '#f3e5cf');
+      }
+    }
+
+    const openingPhases = ['intro', 'hatch', 'dive-lead'];
+
+    function drawPassage(ctx, run, inTransit) {
+      const upperEdge = upperMouth - run.cameraY;
+      const blendStart = wallEnd - 64;
+      const lowerEdge = blendStart - run.cameraY;
+      if (upperEdge > 0) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, 0, width, upperEdge + 1); ctx.clip();
+        paintUpperSea(ctx, run, entranceX - shaftX, hatchY - upperHatchY);
+        ctx.restore();
+      }
+      if (lowerEdge < height) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, lowerEdge, width, height - lowerEdge); ctx.clip();
+        world(ctx, run, false);
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.translate(-run.camera, -run.cameraY);
+      ctx.fillStyle = passageWater(ctx);
+      ctx.fillRect(run.camera, upperMouth, width, blendStart - upperMouth + 1);
+      if (lowerEdge < height) {
+        const blend = ctx.createLinearGradient(0, blendStart, 0, wallEnd);
+        for (const t of [0, .25, .5, .75, 1]) {
+          blend.addColorStop(t, seaColor(wallEnd, 1 - smooth(t)));
+        }
+        ctx.fillStyle = blend;
+        ctx.fillRect(run.camera, blendStart, width, wallEnd - blendStart);
+      }
+      for (let i = 0; i < 180; i++) {
+        const x = shaftX - 160 + (i * 173 % (entranceX - shaftX + 320));
+        const y = upperMouth + (i * 97 % 1380) + Math.sin(i + run.time) * 7;
+        if (y >= upperMouth && y < wallEnd) oval(ctx, x, y, 1.2, 1.2, '#aad7de39');
+      }
+      paintEntrance(ctx, 0, 0, run.camera, width, run.cameraY, height);
+      if (!inTransit) paintFish(ctx, { ...run.fish, effort: 1.75 });
+      ctx.restore();
+    }
+
+    const keepsExitFrame = room => room.cave?.phase === 'exit-tunnel';
+
+    function exitFrame(run) {
+      const bleed = Math.max(exitOverlap(), exitGlowReach);
+      run.exitSnapshot ??= ++exitSnapshotId;
+      return game.bake(`shark-exit-frame:${run.exitSnapshot}`, width + bleed, height, () => {
+        world(game.ctx, { ...run, phase: 'exit-tunnel', camera: exitX, cameraY: exitY,
+          elapsed: door.unlockTime, shots: [], bursts: [],
+          fish: { ...run.fish, x: exitTrigger, dash: null } }, false,
+        { left: exitX, top: exitY, right: mapWidth + bleed, bottom: mapHeight });
+      }, 1);
+    }
+
+    function stretch(ctx, run, amount) {
+      const { x, y } = run.visionShot;
+      const pivotX = lerp(x - run.camera, width / 2, amount);
+      const pivotY = lerp(y - run.cameraY, height / 2, amount);
+      const a = 1 + 0.9 * amount, b = 0.13 * amount, c = -0.22 * amount, d = 1 + 0.55 * amount;
+      const determinant = a * d - b * c;
+      // The skew can reveal parts of the cave below or beside the normal view.
+      const corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([sx, sy]) => [
+        x + (d * (sx - pivotX) - c * (sy - pivotY)) / determinant,
+        y + (a * (sy - pivotY) - b * (sx - pivotX)) / determinant
+      ]);
+      const xs = corners.map(([px]) => px), ys = corners.map(([, py]) => py);
+      const bounds = { left: Math.min(...xs) - 2, right: Math.max(...xs) + 2,
+        top: Math.min(...ys) - 2, bottom: Math.max(...ys) + 2 };
+      ctx.fillStyle = '#160c13';
+      ctx.fillRect(0, 0, width, height);
+      ctx.save();
+      ctx.translate(pivotX, pivotY);
+      ctx.transform(a, b, c, d, 0, 0);
+      ctx.translate(run.camera - x, run.cameraY - y);
+      world(ctx, run, true, bounds);
+      ctx.restore();
+      ctx.fillStyle = `rgba(255,255,255,${amount ** 2})`;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    function draw(room, _dt, inTransit = false) {
+      const run = room.cave;
+      if (!run || (room.won && !run.revisit && !keepsExitFrame(room))) return;
+      const ctx = game.ctx;
+      ctx.save();
+      ctx.scale(game.view.w / width, game.view.h / height);
+      const joiningExit = keepsExitFrame(room) || (inTransit && run.revisit && run.chamber === 8 && run.camera >= exitX - 1 && run.cameraY >= exitY - 1);
+      const bleed = joiningExit ? Math.max(exitOverlap(), exitGlowReach) : 0;
+      ctx.beginPath(); ctx.rect(0, 0, width + bleed, height); ctx.clip();
+      if (run.finalLamp) {
+        drawLampRoom(ctx, run, inTransit);
+      } else if (joiningExit) {
+        ctx.drawImage(exitFrame(run), 0, 0);
+      } else if (run.phase === 'passage') {
+        drawPassage(ctx, run, inTransit);
+      } else if (openingPhases.includes(run.phase)) {
+        world(ctx, run, !inTransit);
+      } else if (run.phase === 'vision') {
+        vision(ctx, run);
+      } else {
+        if (run.phase === 'warp' || run.phase === 'vision-return') {
+          const t = clamp(run.elapsed / (run.phase === 'warp' ? stretchTime : visionReturnTime), 0, 1);
+          stretch(ctx, run, smooth(run.phase === 'warp' ? t : 1 - t));
+        } else {
+          world(ctx, run, !inTransit);
+          if (!run.revisit) hud(ctx, run);
+        }
+      }
+      ctx.restore();
+    }
+
+    return {
+      visionSpeech, visionGround, paintHealth: healthPanel, setup, revisit, seaEntry, draw, steer, tap, action, continuous: true, drawsOwnFrame: room => !room.cave?.finalLamp,
+      release: releaseCaveArt,
+      adaptiveResolution: room => openingPhases.includes(room.cave?.phase),
+      solids: () => [], holds: room => !room.won || !!room.cave?.revisit,
+      canEnterLeft: room => !!room.cave?.finalLamp?.hp && room.cave.phase !== 'failed',
+      ahead: (_i, _n, sub) => sub?.lamp_room ? [] :
+        [warmEntrance, warmCaveArt, game.warmKelpFish],
+      deferPaintNear: room => !room.won,
+      crosshair: room => room.cave?.phase === 'play' && !tailPrompt(room.cave),
+      drawCursor: game.drawAimCursor,
+      showBubbles: room => !isChasing(room.cave),
+      fishEffect: room => ({ alpha: room.won && !room.cave?.revisit ? 1 : 0 }),
+      keepFrame: room => room.cave?.revisit || keepsExitFrame(room),
+      transitionFishLength: room => room.cave ? fishLength * game.view.w / width : undefined,
+      entrySpeed: room => room.cave?.finalLamp ? 170 : 0,
+      transitionWater: (room, f) => keepsExitFrame(room) || room.cave?.revisit ? seaColor(exitY + f * height, undefined, mapHeight) : undefined,
+      strokeRate: room => room.cave?.phase === 'passage' ? Aquarium.strokeRate(passageSpeed)
+        : room.cave?.phase === 'dive-lead' || room.cave?.phase === 'intro' ? Aquarium.strokeRate(fishChaseSpeed)
+        : room.cave?.phase === 'hatch' ? Aquarium.strokeRate(Math.hypot(room.cave.fish.vx, room.cave.fish.vy)) : undefined,
+      announcement(room) {
+        const run = room.cave;
+        if (run?.phase !== 'passage' || run.fish.x < shaftX + turnRadius ||
+            run.fish.x > entranceX - turnRadius) return;
+        const dir = run.passageDirection;
+        const t = (run.fish.x - shaftX - turnRadius) / (entranceX - shaftX - 2 * turnRadius);
+        return {
+          x: game.tunnelTitleX(dir > 0 ? t : 1 - t, dir),
+          y: 0,
+          n: dir < 0 ? (room.review ? 0 : room.n - 1) : room.n
+        };
+      },
+      goal: room => room.cave?.phase === 'hatch' && room.cave.hatchHits < 3
+        ? 'Dash into the hatch three times to break it. Press Space to dash.'
+        : room.cave?.phase === 'hatch' ? 'Swim down through the open hatch.' : undefined,
+      hintStage: room => room.cave?.phase === 'hatch' ? 'hatch-' + (room.cave.hatchHits === 3 ? 'open' : 'closed') : '',
+      hideGoal: room => room.cave?.revisit || room.cave?.keyPickup || room.cave?.awaitingKey || ['passage', 'intro', 'warp', 'vision', 'vision-return', 'dive-lead', 'failed', 'exit-tunnel']
+        .includes(room.cave?.phase),
+      showDeath: room => room.cave?.phase === 'failed'
     };
   });
 })();

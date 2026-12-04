@@ -12,7 +12,10 @@
       {% for seconds in level.sublevels[1].stage_seconds[:-1] %}
       <option value="{{ level.sublevels[1].stage_seconds | length + loop.index }}">Upgrade choice {{ loop.index }}</option>
       {% endfor %}
-      <option value="{{ level.sublevels[1].stage_seconds | length * 2 }}">Difficulty and stream selection</option>
+      <option value="{{ level.sublevels[1].stage_seconds | length * 2 }}">Stream selection</option>
+      {% elif level.mechanic == 'airship' %}
+      <option value="0">Airship battle</option>
+      <option value="1">Octopus battle</option>
       {% else %}
       {% for sub in level.sublevels[1:] %}
       <option value="{{ loop.index0 }}">Puzzle {{ loop.index }}</option>

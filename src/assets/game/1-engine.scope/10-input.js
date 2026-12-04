@@ -13,7 +13,7 @@
   layer.addEventListener('pointerleave', () => { pointer.inside = false; });
 
   layer.addEventListener('pointerdown', event => {
-    if (!running || inSettings || event.button !== 0) return;
+    if (!running || inSettings || hookAchievement.open || event.button !== 0) return;
     if (event.target.closest && event.target.closest(interactive)) return;
     pointer.x = event.clientX;
     pointer.y = event.clientY;
@@ -37,13 +37,20 @@
   const KEYS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
                  a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1] };
 
+  const downKeys = new Set();
   document.addEventListener('keydown', event => {
-    if (!running || inSettings || scene === 'room') return;
-    if (event.target.closest && event.target.closest('input, textarea, select')) return;
     const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    const fresh = !event.repeat && !downKeys.has(k);
+    downKeys.add(k);
+    if (!running || inSettings || hookAchievement.open || scene === 'room') return;
+    if (event.target.closest && event.target.closest('input, textarea, select')) return;
     if (KEYS[k]) pointer.keyed = true;   // he stops following the mouse until it moves
     const held = holder();
     if (held) {
+      if (fresh && held.action?.(level, k)) {
+        event.preventDefault();
+        return;
+      }
       if (KEYS[k]) {
         event.preventDefault();
         if (held.continuous) keys.add(k);
@@ -60,10 +67,12 @@
     }
   });
   document.addEventListener('keyup', event => {
-    keys.delete(event.key.length === 1 ? event.key.toLowerCase() : event.key);
+    const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    keys.delete(k);
+    downKeys.delete(k);
   });
 
-  window.addEventListener('blur', () => { keys.clear(); pointer.down = null; });
+  window.addEventListener('blur', () => { keys.clear(); downKeys.clear(); pointer.down = null; });
 
   function keyDir() {
     let x = 0, y = 0;
@@ -76,7 +85,7 @@
     if (scene === 'room') { swimTo(tx, ty); return; }
     if (move || fish.cool > 0) return;
     if (scene !== 'start' && scene !== 'level' && scene !== 'room') return;
-    const exitAim = scene === 'level' && !level.won && mechanicOf(level.i).aimExit?.(level, tx, ty);
+    const exitAim = scene === 'level' && !level.won && mechanicOf(level.i, level.n).aimExit?.(level, tx, ty);
     if (exitAim) [tx, ty] = exitAim;
     let dx = tx - fish.x, dy = ty - fish.y;
     const d = Math.hypot(dx, dy);

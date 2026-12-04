@@ -357,6 +357,9 @@ sound:
   woosh_peak: 0.2 # how far into its recording the woosh is loudest, seconds
   splash: 0.9 # him landing in the water
   big_splash: 0.6 # the dive after the break (its recording is loud)
+  music:
+    orb: media/audio/music/orb.mp3
+    white_room: media/audio/music/white-room-music.mp3
   # Recorded sound effects. All of them live in media/audio/sfx/. A sound
   # without a file here (or whose file won't load) is synthesised instead.
   files:
@@ -364,5 +367,26 @@ sound:
     splash: media/audio/sfx/splash.mp3
     big_splash: media/audio/sfx/splash-big.mp3
     crumble: media/audio/sfx/crumbling.mp3
+    door_slam: media/audio/sfx/door-slam.mp3
     woosh: media/audio/sfx/woosh-single.mp3
+    bloop: media/audio/sfx/bloop.mp3
+    splat: media/audio/sfx/ink-splat.mp3
+    stretch_squash: media/audio/sfx/stretch-squash.mp3
     ding: media/audio/sfx/ding.mp3
+    eagle: media/audio/sfx/eagle.mp3
+    cannon_light: media/audio/sfx/cannon-shot-light.mp3
+    cannon_medium: media/audio/sfx/cannon-shot-medium.mp3
+    cannon_heavy: media/audio/sfx/cannon-shot-heavy.mp3
+    ship_hit_1: media/audio/sfx/ship-hit/ship-hit-1.mp3
+    ship_hit_2: media/audio/sfx/ship-hit/ship-hit-2.mp3
+    ship_hit_3: media/audio/sfx/ship-hit/ship-hit-3.mp3
+    ship_hit_4: media/audio/sfx/ship-hit/ship-hit-4.mp3
+    ship_hit_5: media/audio/sfx/ship-hit/ship-hit-5.mp3
+    thump_1: media/audio/sfx/thumps/thump-1.mp3
+    thump_2: media/audio/sfx/thumps/thump-2.mp3
+    thump_3: media/audio/sfx/thumps/thump-3.mp3
+    thump_4: media/audio/sfx/thumps/thump-4.mp3
+    thump_5: media/audio/sfx/thumps/thump-5.mp3
+    thump_6: media/audio/sfx/thumps/thump-6.mp3
+    sword_slash: media/audio/sfx/sword-slash.mp3
+    wood_break: media/audio/sfx/wood-breaking/wood-break-1.mp3

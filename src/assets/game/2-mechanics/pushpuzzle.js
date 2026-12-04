@@ -43,6 +43,7 @@
     function parse(rows) {
       const f = { rock: [], algae: [], things: [], start: null, chest: null };
       f.grid = rows.map(row => String(row).trim().split(/\s+/));
+      f.rockKey = f.grid.map(row => row.map(tile => tile === 'X' ? 'X' : '.').join('')).join('/');
       f.rows = f.grid.length;
       f.cols = f.grid[0].length;
       f.grid.forEach((line, r) => line.forEach((ch, c) => {
@@ -373,7 +374,7 @@
     }
 
     const rockFor = (i, n, f, open) => ({
-      key: 'puzzle' + i + '.' + n + ':' + open,
+      key: 'puzzle' + i + '.' + n + ':' + open + ':' + f.rockKey,
       outlines: () => rockOutlines(f, open)
     });
 
@@ -698,12 +699,13 @@
 
     return {
       setup(room, sub) {
-        const field = parse(sub.field || ['S O O O O O O G']);
+        const puzzle = room.balance.puzzle[sub.puzzle];
+        const field = parse(puzzle.field);
         room.puzzle = {
           field,
           r: field.start ? field.start.r : 0, c: field.start ? field.start.c : 0,
-          left: sub.moves || 20, used: 0,
-          stars: sub.stars || [1, 2, 3],
+          left: puzzle.moves, used: 0,
+          stars: puzzle.stars,
           state: 'play',
           facing: 1, lunge: null, wade: -9, outAt: 0,
           shards: [], win: null, freed: false
@@ -738,7 +740,7 @@
 
       /* Everything the rooms of this level will want. */
       ahead(i, n, sub) {
-        const f = parse(sub.field || []);
+        const f = parse(game.balance.puzzle[sub.puzzle].field);
         return [
           () => bakeGravel(f, fit(f).cell),
           () => {
@@ -753,6 +755,7 @@
       },
 
       holds: room => !!room.puzzle && !room.puzzle.freed,
+      canEnterLeft: room => room.puzzle?.state === 'play',
 
       steer(room) {
         const p = room.puzzle;
@@ -768,6 +771,10 @@
           }
         }
         const win = p.win;
+        while (win && win.landed < win.stars && game.clock - win.at >= STAR_FLIGHT + win.landed * STAR_GAP) {
+          game.sound()?.bloop?.(0.8, 1.18 ** win.landed);
+          win.landed++;
+        }
         if (win && game.clock - win.at >= landedAt(win)) {
           p.freed = true;
           const sound = game.sound();

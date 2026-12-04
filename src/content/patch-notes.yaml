@@ -1,0 +1,30 @@
+# Replace [] with entries in this format. The reader shows the newest date first.
+# - title: Update title
+#   date: 2026-12-04
+#   description: |
+#     Describe what changed.
+- title: 1.0 Initial release
+  date: 2026-10-18
+  description: |
+    This is the first release of the Fishy portfolio. It features a comprehensive and interactive showcase of my work, including various projects, both professional and hobbyist, presented in a unique underwater adventure format. Users can explore the page and see all the documented work I've done over the years in a single page. As a nice little touch, the user is accompanied by a fishogram friend that follows the mouse and circles around hovered elements, he can also jump out of the water and do flips.
+
+- title: 2.0 Introducing the Fishy Adventure
+  date: 2026-11-01
+  description: |
+    The Fishy Adventure is now available on the portfolio page! This game is a fun and engaging way to explore my work, featuring a unique underwater adventure where players can navigate through various levels and challenges. The game is designed to be both entertaining and informative, providing an interactive experience that complements the portfolio content. Players can play browser games based on the projects I've worked on professionally, while learning more about my projects and skills in a playful environment. Currently there is only 1 game available (Push Puzzle) with 3 levels, with possibly more to come in future updates. The game is designed to be easy and enjoyable for all users, regardless of their gaming experience. Dive in and explore the Fishy Adventure!
+
+- title: 2.1 Apocalypse Update
+  date: 2026-11-15
+  description: |
+    The Fishy Adventure has received a major update, introducing the Apocalypse Express game! This new game is set in a busy underwater current, and features a unique and challenging gameplay experience, with players pushing through a series of levels filled with dangerous enemies and obstacles. The game is designed to be a breeze for a casual experience, and for those looking for a more difficult challenge, there is now a difficulty option available at the start of the game. Dive in and take on the challenge of the Apocalypse Express!
+
+- title: 2.1.1 Bug Fixes and Aesthetic Improvements
+  date: 2026-11-22
+  description: |
+    The Fishy Adventure has received a minor update, addressing some buggy gameplay behaviour and improving some visual assets. Players can now enjoy a smoother and more polished experience while exploring the underwater world of the Fishy Adventure.
+
+- title: 2.2 Assassin Update
+  date: 2026-11-29
+  description: |
+    The Fishy Adventure has received another major update, introducing a new game to the collection! This is the biggest and most exciting update yet, as the new game features new and fun gameplay mechanics, some story telling, some "cinematic" cutscenes, and a new boss fight! Fish takes on the role of a pirate assassin, and must fight an airship battle, navigate through a dangerous cave, and defeat... The Octopus!
+    This update also includes a new difficulty option, allowing players to choose between easy, medium, and hard modes. The new game mode is designed to accomodate players of all skill levels, and provides a more challenging experience for those looking for a greater test of their abilities. Beat the whole game on hard mode for a special reward!

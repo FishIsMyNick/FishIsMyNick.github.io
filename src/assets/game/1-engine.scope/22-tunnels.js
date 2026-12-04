@@ -33,17 +33,23 @@
       // Carry the full vertical water gradient across the join, even when
       // the room has already revealed its cover.
       if (!move.waterTexture) {
-        const [left, right] = dir > 0 ? crossColors : [...crossColors].reverse();
+        const colors = [move.from, move.to].map((place, i) => {
+          const override = place.kind === 'level'
+            ? mechanicOf(place.i, place.lv.n).transitionWater
+            : undefined;
+          return f => override?.(place.lv, f) ?? css(mix(...crossColors[i], f));
+        });
+        const [left, right] = dir > 0 ? colors : colors.reverse();
         const rows = Math.min(64, h);
         const width = 256;
         move.waterTexture = paintOn(width, rows, () => {
           for (let i = 0; i < rows; i++) {
             const f = (i + 0.5) / rows;
             const g = ctx.createLinearGradient(0, 0, width, 0);
-            g.addColorStop(0, css(mix(...left, f)));
+            g.addColorStop(0, left(f));
             g.addColorStop(0.28, night);
             g.addColorStop(0.72, night);
-            g.addColorStop(1, css(mix(...right, f)));
+            g.addColorStop(1, right(f));
             ctx.fillStyle = g;
             ctx.fillRect(0, i, width, 1);
           }
@@ -76,7 +82,7 @@
      where they meet. Their faces run straight there, so they lie together.
      All tunnels are the same rock, and so are all shafts, painted the once
      (at no more than one to one: it goes by fast). */
-  function passageRock(across, a, b, wide, pad = 0) {
+  function passageRock(across, a, b, wide, pad = 0, offset = 0, tilt = 0) {
     const { w, h } = view;
     const lo = Math.max(a, 0), hi = Math.min(b, across ? w : h);
     if (hi <= lo) return;
@@ -87,8 +93,23 @@
     if (across) ctx.rect(lo, -pad, hi - lo, h + 2 * pad);
     else ctx.rect(0, lo, w, hi - lo);
     ctx.clip();
-    if (across) ctx.drawImage(rock, a, -pad, L, h + 2 * pad);
-    else ctx.drawImage(rock, 0, a, w, L);
+    const span = hi - lo;
+    if (across) {
+      // The fork's backing canvas is three screens tall. Sample only the
+      // rows that can reach the screen after this branch is sheared.
+      const first = offset + (lo - a) * tilt;
+      const last = offset + (hi - a) * tilt;
+      const top = Math.max(-pad, Math.floor(-Math.max(first, last)));
+      const bottom = Math.min(h + pad, Math.ceil(h - Math.min(first, last)));
+      if (bottom > top) {
+        const sy = rock.height / (h + 2 * pad);
+        ctx.drawImage(rock, (lo - a) / L * rock.width, (top + pad) * sy,
+          span / L * rock.width, (bottom - top) * sy, lo, top, span, bottom - top);
+      }
+    } else {
+      ctx.drawImage(rock, 0, (lo - a) / L * rock.height, rock.width,
+        span / L * rock.height, 0, lo, w, span);
+    }
     ctx.restore();
   }
 
@@ -189,9 +210,11 @@
   /* One place, drawn `ox`, `oy` off the screen. */
   function drawPlace(place, ox, oy, dt) {
     const { w, h } = view;
-    // its rock runs OVERLAP past the screen, under the passage's, and the
-    // light in its mouths further still
-    const past = OVERLAP + Math.max(w, h) / 2;
+    const lv = place.kind === 'level' ? place.lv : null;
+    const mechanic = lv && mechanicOf(lv.i, lv.n);
+    const ownFrame = mechanic && (typeof mechanic.drawsOwnFrame === 'function' ? mechanic.drawsOwnFrame(lv) : mechanic.drawsOwnFrame);
+    // Custom arenas can extend past the standard wall lip.
+    const past = ownFrame ? OVERLAP + Math.max(w, h) / 2 : OVERLAP;
     if (Math.abs(ox) >= w + past || Math.abs(oy) >= h + past) return;
     ctx.save();
     ctx.translate(ox, oy);
@@ -199,22 +222,23 @@
       water(0, 0.22);
       coral();
     } else if (place.kind === 'level') {
-      const lv = place.lv;
       const fade = showsPage(lv)
         ? 1 - clamp((clock - lv.wonAt - 0.3) / Math.max(0.1, num('reveal_time', 1.4)), 0, 1)
         : 1;
       if (move?.across && showsPage(lv)) {
-        const page = pages[place.i];
-        ctx.fillStyle = css(coverGround(place.i));
-        ctx.fillRect(0, 0, w, h);
-        bakePage(place.i);
-        const cover = page?.querySelector('canvas');
-        const borderSize = border();
-        if (cover) ctx.drawImage(cover, borderSize, borderSize, w - borderSize * 2, h - borderSize * 2);
+        const cover = pages[place.i]?.querySelector('canvas');
+        if (cover) {
+          ctx.fillStyle = css(coverGround(place.i));
+          ctx.fillRect(0, 0, w, h);
+          const borderSize = border();
+          ctx.drawImage(cover, borderSize, borderSize, w - borderSize * 2, h - borderSize * 2);
+        }
       }
-      water(0.05, 0.3, tintOf(place.i), fade);
-      frameOf(lv);
-      mechanicOf(place.i).draw(lv, dt);
+      if (!ownFrame || (lv.won && !mechanic.keepFrame?.(lv))) {
+        water(0.05, 0.3, tintOf(place.i), fade);
+        frameOf(lv);
+      }
+      mechanic.draw(lv, dt, !!move);
     } else if (place.kind === 'room') {
       const d = roomDepth();
       water(d - 0.05, d + 0.08, tintOf(place.i));
@@ -266,7 +290,11 @@
     }
   }
 
-  function layout(places) {
+  const deathResults = $('game-death-results');
+  const deathRetry = $('game-death-retry');
+  const deathCells = deathResults.querySelectorAll('td');
+
+  function layout(places, death = false) {
     const { w, h } = view;
     const seen = places.filter(p => Math.abs(p.ox) < w && Math.abs(p.oy) < h);
     const find = kind => seen.find(p => p.place.kind === kind);
@@ -275,17 +303,38 @@
     put(startEl, !!start, start && start.ox, start && start.oy);
 
     const lvl = find('level');
-    const hideGoal = lvl && mechanicOf(lvl.place.i).hideGoal;
+    const hideGoal = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n).hideGoal;
     put(goalEl, !!lvl, lvl && lvl.ox, lvl && lvl.oy);
-    const talks = lvl && mechanicOf(lvl.place.i).plates;
+    const talks = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n).plates;
     put(platesEl, !!talks, lvl && lvl.ox, lvl && lvl.oy);
     layer.classList.toggle('has-plates', !!talks);
-    const mechanic = lvl && mechanicOf(lvl.place.i);
-    platesEl.dataset.mechanic = lvl ? levels[lvl.place.i].mechanic : '';
+    const mechanic = lvl && mechanicOf(lvl.place.i, lvl.place.lv.n);
+    platesEl.dataset.mechanic = lvl ? mechanicName(lvl.place.i, lvl.place.lv.n) : '';
     const shooter = !move && !!mechanic && !!mechanic.crosshair?.(lvl.place.lv);
     layer.classList.toggle('game-shooter', shooter);
+    if (deathResults.hidden === death) {
+      deathResults.hidden = !death;
+      if (death && !inSettings && !fading) deathRetry.focus({ preventScroll: true });
+    }
+    if (death) {
+      world3StatValues(lvl.place.lv.world3Stats).forEach((value, i) => {
+        if (deathCells[i].textContent !== String(value)) deathCells[i].textContent = value;
+      });
+      stoneBehind(deathResults, 17);
+    }
     goalEl.classList.toggle('game-shooter-goal', !!mechanic && !!mechanic.goal?.(lvl.place.lv));
     if (talks) talks(lvl.place.lv);
+    if (!move) {
+      const announcement = mechanic?.announcement?.(lvl.place.lv);
+      if (announcement) {
+        const { i, lv } = lvl.place;
+        const top = roomName(i, announcement.n ?? lv.n);
+        const bottom = levels[i].title;
+        if (hud.tunnelTop.textContent !== top) hud.tunnelTop.textContent = top;
+        if (hud.tunnelBottom.textContent !== bottom) hud.tunnelBottom.textContent = bottom;
+      }
+      put(tunnelEl, !!announcement, announcement?.x, announcement?.y);
+    }
     if (lvl) {
       const i = lvl.place.i;
       const lv = levels[i] || {};
@@ -294,7 +343,7 @@
       const key = [i, room.n, mechanic.hintStage?.(room)].join(':');
       if (!move && key !== activeHint) {
         activeHint = key;
-        toggleHint(!seenHints.has(key));
+        toggleHint(!mechanic.collapseHint?.(room) && !seenHints.has(key));
         seenHints.add(key);
       }
       const html = mechanic.goal?.(room) ?? (room.titled ? (i === levels.length - 1 ? data.done_last_html : data.done_html) : room.won ? data.sub_done_html : subsOf(i)[room.n].hint_html);
@@ -304,7 +353,7 @@
         hud.goalText.innerHTML = html;
         shownGoalHtml = html;
       }
-      hintBubble.hidden = !html || !!hideGoal?.(room);
+      hintBubble.hidden = death || !html || !!hideGoal?.(room);
       goalEl.classList.toggle('is-won', lvl.place.lv.won);
     }
     if (!lvl && !move) activeHint = null;
@@ -325,7 +374,7 @@
     show(room, !!rm);
     show(roomBar, !!rm && roomSize.most > 0);
     if (resetBtn) {
-      const off = scene !== 'level' || (level && mechanicOf(level.i).notBuilt);
+      const off = scene !== 'level' || (level && mechanicOf(level.i, level.n).notBuilt);
       if (resetBtn.hidden !== off) resetBtn.hidden = off;
     }
   }
@@ -334,6 +383,16 @@
   // the middle, where the tunnel fills the screen, isn't over in a blink
   const easeInOut = u => (1 - Math.cos(Math.PI * clamp(u, 0, 1))) / 2;
   const smooth = u => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+
+  function tunnelTitleX(u, dir, leaving, from = 0.2) {
+    if (leaving === undefined) {
+      const length = view.w * Math.max(1.2, num('tunnel_length', 2.2));
+      leaving = Math.max(0, (view.w + length) * easeInOut(u) - length);
+    }
+    const settled = from + 0.22;
+    const remaining = 1 - clamp((u - from) / (settled - from), 0, 1);
+    return u < settled ? dir * view.w * remaining ** 3 : -dir * leaving;
+  }
 
   // Reuse the regular tunnel's water and rock for both branches. Clip them
   // at their shared wall while the unused branch bends away from Fish.
@@ -366,7 +425,7 @@
       ctx.closePath();
       ctx.clip();
       ctx.transform(1, tilt, 0, 1, 0, offset - tilt * a);
-      paint();
+      paint(offset, tilt);
       ctx.restore();
     };
     paintSide(main, -side, 0);
@@ -378,7 +437,7 @@
     const u = clamp((clock - m.at) / m.dur, 0, 1);
     const e = easeInOut(u);
     const { w, h } = view;
-    const len = fishLen();
+    const len = m.fishSizes ? lerp(...m.fishSizes, smooth(u)) : fishLen();
 
     // how far the line has slid: the passage and one screen, all told
     const total = m.size + m.length;
@@ -399,7 +458,7 @@
     passage(m, a, b, wide);
     drawPlace(m.from, ...along(fromAt), dt);
     drawPlace(m.to, ...along(toAt), dt);
-    forkPassage(m, u, a, () => passageRock(m.across, a, b, wide, m.fork ? h : 0));
+    forkPassage(m, u, a, (offset, tilt) => passageRock(m.across, a, b, wide, m.fork ? h : 0, offset, tilt));
     layout([{ place: m.from, ox: along(fromAt)[0], oy: along(fromAt)[1] },
             { place: m.to, ox: along(toAt)[0], oy: along(toAt)[1] }]);
 
@@ -407,10 +466,8 @@
     // the tunnel is coming in they slide in from its side and settle in
     // the middle, wait there, and leave the other way with its far end
     if (m.across) {
-      const from = m.fork ? forkStart(m) : 0.2, to = from + 0.22;
-      const settle = 1 - Math.pow(1 - clamp((u - from) / (to - from), 0, 1), 3);
-      const leave = m.dir > 0 ? Math.min(0, b - w) : Math.max(0, a);
-      const tx = u < to ? m.dir * w * (1 - settle) : leave;
+      const leave = m.dir > 0 ? Math.max(0, w - b) : Math.max(0, a);
+      const tx = tunnelTitleX(u, m.dir, leave, m.fork ? forkStart(m) : undefined);
       put(tunnelEl, true, tx, 0);
     } else put(tunnelEl, false);
 
@@ -463,8 +520,10 @@
       ? lerp(m.rot0, m.rot, smooth(u / 0.2))
       : lerp(m.rot, 0, smooth((u - 0.8) / 0.2));
     if (Math.random() < dt * Math.min(40, pace / 20)) {
-      const back = m.across ? [-m.dir * len * 0.5, rand(-6, 6)] : [rand(-6, 6), (m.dir > 0 ? -1 : 1) * len * 0.5];
-      puff(fish.x + back[0], fish.y + back[1], 0.8);
+      const tail = -Math.sign(fish.flip) * len * 0.5;
+      const side = rand(-6, 6);
+      puff(fish.x + Math.cos(rot) * tail - Math.sin(rot) * side,
+        fish.y + Math.sin(rot) * tail + Math.cos(rot) * side, 0.8, rot);
     }
     const worn = m.across ? tunnelHats(m, u, slid, a, b, len) : { hat: hatOf(m.from), lift: 0 };
     const roomAt = m.from.kind === 'room' ? fromAt : m.to.kind === 'room' ? toAt : null;

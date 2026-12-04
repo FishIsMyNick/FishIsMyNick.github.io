@@ -24,7 +24,7 @@
      said: past its ends a face runs dead straight, so that the rock of the
      place and of the passage joining it lie on the same line where they
      overlap. */
-  function rockShape(pts, rough, amp, seed, span = null) {
+  function rockShape(pts, rough, amp, seed, span = null, perimeter) {
     const n = pts.length;
     const R = 24;
     const outline = new Path2D();
@@ -36,6 +36,7 @@
       if (first) { outline.moveTo(x, y); first = false; } else outline.lineTo(x, y);
       if (face) face.push([x, y]);
       last = [x, y];
+      if (perimeter) perimeter.push(last);
     };
 
     for (let i = 0; i < n; i++) {
@@ -92,7 +93,7 @@
     return { outline, faces, out: area > 0 ? 1 : -1, pts };
   }
 
-  function strokeFace(face) {
+  function strokeFace(ctx, face) {
     ctx.beginPath();
     ctx.moveTo(face[0][0], face[0][1]);
     for (let i = 1; i < face.length; i++) ctx.lineTo(face[i][0], face[i][1]);
@@ -102,8 +103,16 @@
   /* Draw a piece: its shadow on the water, the stone, the light along its
      face, and the pits and pebbles in it. `dark` 0–1 takes the light down
      with depth. */
-  function drawRock(shape, seed, dark = 0) {
-    const tone = c => css(mix(c, '#000000', dark * 0.55));
+  function rockPalette(dark) {
+    return Object.fromEntries(Object.entries(ROCK).map(([key, color]) =>
+      [key, css(mix(color, '#000000', dark * 0.55))]));
+  }
+
+  function drawRock(shape, seed, dark = 0, tile = null) {
+    paintRockSurface(ctx, shape, seed, rockPalette(dark), tile);
+  }
+
+  function paintRockSurface(ctx, shape, seed, colors, tile) {
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -113,22 +122,22 @@
     for (const [wid, a] of [[46, 0.07], [28, 0.09], [14, 0.12]]) {
       ctx.strokeStyle = `rgba(0, 8, 12, ${a})`;
       ctx.lineWidth = wid;
-      shape.faces.forEach(strokeFace);
+      shape.faces.forEach(face => strokeFace(ctx, face));
     }
 
-    ctx.fillStyle = tone(ROCK.deep);
+    ctx.fillStyle = colors.deep;
     ctx.fill(shape.outline);
     ctx.clip(shape.outline);
 
     // lighter towards the face it shows the water: layers of light along
     // the face, each narrower, so the stone rounds off towards its edge
-    const layers = [[110, ROCK.base, 0.55], [72, ROCK.base, 0.6], [46, ROCK.mid, 0.55],
-                    [26, ROCK.mid, 0.6], [12, ROCK.light, 0.55], [4, ROCK.rim, 0.55]];
+    const layers = [[110, colors.base, 0.55], [72, colors.base, 0.6], [46, colors.mid, 0.55],
+                    [26, colors.mid, 0.6], [12, colors.light, 0.55], [4, colors.rim, 0.55]];
     for (const [wid, c, a] of layers) {
       ctx.globalAlpha = a;
-      ctx.strokeStyle = tone(c);
+      ctx.strokeStyle = c;
       ctx.lineWidth = wid;
-      shape.faces.forEach(strokeFace);
+      shape.faces.forEach(face => strokeFace(ctx, face));
     }
     ctx.globalAlpha = 1;
 
@@ -139,6 +148,12 @@
     }
     if (x0 < x1 || y0 < y1) {
       x0 -= 90; y0 -= 90; x1 += 90; y1 += 90;
+      if (tile) {
+        x0 = Math.max(x0, tile.x - 18);
+        y0 = Math.max(y0, tile.y - 18);
+        x1 = Math.min(x1, tile.x + tile.w + 18);
+        y1 = Math.min(y1, tile.y + tile.h + 18);
+      }
       const cell = 46;
       for (let gx = Math.floor(x0 / cell); gx <= Math.ceil(x1 / cell); gx++) {
         for (let gy = Math.floor(y0 / cell); gy <= Math.ceil(y1 / cell); gy++) {

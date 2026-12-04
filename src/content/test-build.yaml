@@ -1,7 +1,10 @@
 # Increment once when completing a batch of test-build tasks.
-number: 15
-current_world: llamaware
+number: 108
+review_rooms: false
+# Set to a project ID to move that world to the front for testing.
+current_world: null
 shared_sounds:
+  - [thump, Impact thump]
   - [bubble, Bubbles]
   - [tap, Hat pickup]
   - [crumble, Rock crumble]
@@ -15,3 +18,18 @@ worlds:
   llamaware:
     sounds:
       - [shoot, Bubble shot]
+  ubisoft-belgrade:
+    sounds:
+      - [cannon, Cannon shot]
+      - [shipHit, Cannonball impact]
+      - [glassPing, Glass ping]
+      - [shatter, Bowl shatter]
+      - [splash, Water impact]
+      - [eagle, Eagle call]
+      - [bigSplash, Dive splash]
+      - [doorSlam, Hatch slam]
+      - [orbReveal, Orb reveal]
+      - [swordSlash, Sword slash]
+      - [bloop, Ink shot]
+      - [splat, Ink impact]
+      - [stretchSquash, Tentacle stretch and squash]

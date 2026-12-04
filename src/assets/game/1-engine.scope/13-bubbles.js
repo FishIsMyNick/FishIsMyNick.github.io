@@ -1,7 +1,8 @@
   // ------------------------------------------------------------- bubbles --
 
-  function puff(x, y, size) {
-    bubbles.push({ x, y, r: rand(2, 5) * size, vx: rand(-20, 20), vy: rand(-70, -30),
+  function puff(x, y, size, angle = 0) {
+    const sway = rand(-20, 20), rise = rand(-70, -30);
+    bubbles.push({ x, y, r: rand(2, 5) * size, vx: Math.cos(angle) * sway, vy: rise,
                    born: clock, life: rand(0.8, 1.6) });
     if (bubbles.length > 160) bubbles.shift();
   }

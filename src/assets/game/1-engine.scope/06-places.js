@@ -10,19 +10,19 @@
   /* A room of level `i`: sublevel `n`, or left out, its last. A sublevel done
      already has its crate gone and its way on open. A level with all of them
      done is its last room with the title page, and the floor open as well. */
-  function makeLevel(i, n = lastSub(i)) {
+  function makeLevel(i, n = lastSub(i), review = isReview(i, n), fresh = false) {
     // a level not built yet has nothing to beat: it's open from the start
-    const review = isReview(i, n);
-    if (mechanicOf(i).notBuilt && !review) {
+    if (mechanicOf(i, n).notBuilt && !review) {
       cleared[i] = subsOf(i).map(() => true);
       beaten[i] = true;
     }
-    const done = review ? !!mechanicOf(i).notBuilt : isCleared(i, n);
-    const titled = !review && !!beaten[i] && n === lastSub(i);
+    const done = review ? !!mechanicOf(i, n).notBuilt : !fresh && isCleared(i, n);
+    const titled = !fresh && !review && !!beaten[i] && n === lastSub(i);
     const lv = {
       i,
       n,
       review,
+      balance: difficulty.presets[difficultyKey],
       won: done,
       titled,
       wonAt: done ? -99 : 0,
@@ -31,7 +31,6 @@
       gone: { right: done, bottom: titled },   // its rock has come apart
       openAt: { right: -99, bottom: -99 },
       breaks: {},
-      glowAt: {},        // when each opening began to glow
       debris: []
     };
     if (!done) {
@@ -42,7 +41,9 @@
         lv.reviewScenario = reviewScenario;
         lv.reviewInvulnerable = reviewInvulnerable;
       }
-      mechanicOf(i).setup(lv, sub);
+      mechanicOf(i, n).setup(lv, sub);
+    } else if (!titled && !review) {
+      mechanicOf(i, n).revisit?.(lv);
     }
     return lv;
   }

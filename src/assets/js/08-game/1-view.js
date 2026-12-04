@@ -121,9 +121,14 @@
     if (running || !isOpen()) return;
     cross(false, () => {
       show(false);
-      toggle.focus({ preventScroll: true });
     });
   }
+
+  // Put gameplay keys back on the page after using an in-game control.
+  document.addEventListener('click', event => {
+    const control = event.target.closest?.('button, a, input, select, textarea, summary, [role="button"]');
+    if (control && (isOpen() || control === toggle)) document.activeElement?.blur();
+  });
 
   toggle.addEventListener('click', open);
   // a hover or a tab onto the button is enough to start fetching it

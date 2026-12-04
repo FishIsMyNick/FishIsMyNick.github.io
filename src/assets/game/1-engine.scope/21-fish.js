@@ -1,13 +1,35 @@
   // ------------------------------------------------------------ the fish --
 
+  const kelpSheets = new WeakMap();
+
+  function kelpSheet(sheet) {
+    let tinted = kelpSheets.get(sheet);
+    if (!tinted) {
+      tinted = softCanvas();
+      tinted.width = sheet.width;
+      tinted.height = sheet.height;
+      const pen = tinted.getContext('2d');
+      pen.filter = 'saturate(0.5)';
+      pen.drawImage(sheet, 0, 0);
+      paintNow(tinted);
+      kelpSheets.set(sheet, tinted);
+    }
+    return tinted;
+  }
+
+  function warmKelpFish() {
+    for (const sheet of Object.values(sheets)) if (sheet) kelpSheet(sheet);
+  }
+
   /* Him, the way 05-fish.scope draws him in the portfolio: the drawing cut
      into strips with a wave run down them, nose steady. `rot` and `flip`
      as there: `flip`'s sign is which drawing, its size how far through a
      turn. And on his head, the level's hat. */
-  function drawFish(x, y, rot, flip, len, hat, lift = 0, effort = 1) {
+  function drawFish(x, y, rot, flip, len, hat, lift = 0, effort = 1, inKelp = false) {
     const side = flip >= 0 ? 'right' : 'left';
-    const sheet = sheets[side];
-    if (!sheet) return;
+    const original = sheets[side];
+    if (!original) return;
+    const sheet = inKelp ? kelpSheets.get(original) ?? original : original;
     const h = len * shape[side];
     const wiggle = 0.55 * h * 0.14 * effort;
     const steady = 0.26;
@@ -29,13 +51,15 @@
                     -len / 2 + i * outW, -h / 2 + dy, outW + 0.8, h);
     }
 
+    Portfolio.fishHook.draw(ctx, side, len, h);
+
     if (hat) {
       const hx = num('hat_x', 0.78), hy = num('hat_y', 0.2);
       ctx.translate(side === 'right' ? (hx - 0.5) * len : (0.5 - hx) * len, (hy - 0.5) * h);
       if (side === 'left') ctx.scale(-1, 1);
       ctx.translate(0, -lift);
       ctx.rotate(-0.12);
-      drawHat(hat, len * num('hat_size', 0.34));
+      drawHat(hat, len * num('hat_size', 0.34), inKelp);
     }
     ctx.restore();
   }
@@ -108,7 +132,7 @@
   }
 
   /* Hats, each drawn sitting on (0, 0) and facing +x. */
-  function drawHat(kind, s) {
+  function drawHat(kind, s, inKelp = false) {
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(1.5, s * 0.05);
@@ -142,8 +166,8 @@
       ctx.fill();
     } else if (kind === 'tricorn') {
       // a pirate's tricorn: black, gold edged, a little skull on the front
-      ctx.fillStyle = '#17141a';
-      ctx.strokeStyle = '#d9a93e';
+      ctx.fillStyle = inKelp ? '#161417' : '#17141a';
+      ctx.strokeStyle = inKelp ? '#c2aa74' : '#d9a93e';
       ctx.beginPath();
       ctx.moveTo(-s * 0.62, -s * 0.12);
       ctx.quadraticCurveTo(-s * 0.3, -s * 0.72, 0, -s * 0.58);
@@ -152,7 +176,7 @@
       ctx.quadraticCurveTo(-s * 0.2, -s * 0.12, -s * 0.62, -s * 0.12);
       ctx.closePath();
       ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#f2ead8';
+      ctx.fillStyle = inKelp ? '#efeade' : '#f2ead8';
       ctx.beginPath();
       ctx.arc(s * 0.1, -s * 0.3, s * 0.09, 0, Math.PI * 2);
       ctx.fill();
@@ -191,14 +215,14 @@
 
   function hatOf(place) {
     if (!place || place.kind === 'start') return null;
-    const m = mechanicOf(place.i);
+    const m = mechanicOf(place.i, place.lv?.n);
     return place.kind === 'level' && m.hat ? m.hat(place.lv) : levels[place.i]?.hat;
   }
 
   const sweatDrop = new Path2D('M 0 -1.15 Q 1.3 0.25 0.55 0.72 Q 0 1.1 -0.55 0.72 Q -1.3 0.25 0 -1.15 Z');
 
   function visualFishScale(place) {
-    return place?.kind === 'level' ? (mechanicOf(place.i).fishScale?.(place.lv) ?? 1) : 1;
+    return place?.kind === 'level' ? (mechanicOf(place.i, place.lv.n).fishScale?.(place.lv) ?? 1) : 1;
   }
 
   function drawSweat(len) {
@@ -224,16 +248,17 @@
     const speed = Math.hypot(fish.vx, fish.vy);
     const flipRate = dt / 0.12;
     fish.flip = fish.facing > 0 ? Math.min(1, fish.flip + flipRate) : Math.max(-1, fish.flip - flipRate);
-    const mechanic = scene === 'level' && mechanicOf(level.i);
+    const mechanic = scene === 'level' && mechanicOf(level.i, level.n);
     const strokeRate = mechanic && mechanic.strokeRate?.(level, speed);
     fish.phase += dt * Math.PI * 2 * (strokeRate || Aquarium.strokeRate(speed));
     const pitch = clamp(Math.atan2(fish.vy, Math.max(Math.abs(fish.vx), 60)) * 0.6, -0.8, 0.8);
     const angle = mechanic && mechanic.angle ? mechanic.angle(level) : 0;
     const rot = angle + pitch * (fish.flip >= 0 ? 1 : -1) + (scene === 'room' ? rollAngle() : 0);
     drawFree.rot = rot;
-    if (Math.random() < dt * 0.6) puff(fish.x + fish.facing * fishLen() * 0.45, fish.y - fishTall() * 0.1, 0.7);
+    const submerged = !mechanic || mechanic.showBubbles?.(level) !== false;
+    if (submerged && Math.random() < dt * 0.6) puff(fish.x + fish.facing * fishLen() * 0.45, fish.y - fishTall() * 0.1, 0.7);
     frosted(scene === 'room' ? roomRect(0, 0) : null, soft => {
-      if (!soft) drawBubbles(dt);
+      if (!soft && submerged) drawBubbles(dt);
       ctx.save();
       const effect = mechanic && mechanic.fishEffect?.(level);
       if (effect) ctx.globalAlpha *= effect.alpha;

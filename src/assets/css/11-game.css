@@ -764,10 +764,12 @@ body.game-open .settings-title {
   color: #ffb35c;
 }
 body.game-open .setting--page { display: none; }
+#game-debug-level-setting[hidden],
+#game-debug-damage-setting[hidden] { display: none; }
 body.game-open .setting .corner-button { color: #c9a7b5; background: linear-gradient(180deg, #050204 0%, #120910 40%, #1e1119 100%); border: 0; }
 body.game-open .slider::-webkit-slider-runnable-track { background: rgba(255, 214, 228, .3); }
 
-/* The black a reset goes through. */
+/* The black that covers a reset or defeat. */
 .game-fade {
   position: absolute;
   inset: 0;
@@ -859,19 +861,22 @@ body.game-open .slider::-webkit-slider-runnable-track { background: rgba(255, 21
 .sweep.is-running { visibility: visible; }
 
 
-.game-shooter { cursor: none; }
+.game-shooter:not(.game-settings-open) { cursor: none; }
 .game-shooter-goal .game-goal-text { font-size: .88rem; }
 
 .game-plates[data-mechanic="apoc-express"] > :not(.game-stream-results),
 .game-plates:not([data-mechanic="apoc-express"]) > .game-stream-results {
   display: none;
 }
-.game-stream-results:has(.game-retry:not([hidden])) {
+.game-stream-results:has(.game-retry:not([hidden])),
+.game-death-results {
   left: 50%;
   bottom: 50%;
   transform: translate(-50%, 50%);
 }
-.game-stream-results .game-retry { align-self: flex-start; }
+.game-stream-results .game-retry,
+.game-death-results .game-retry { align-self: flex-start; }
+.game-hud > .game-death-results:not([hidden]) { visibility: visible; }
 
 .test-build-number {
   position: fixed;
@@ -937,3 +942,44 @@ body.game-open .slider::-webkit-slider-runnable-track { background: rgba(255, 21
 }
 
 .game-review-option input { accent-color: var(--koi); }
+
+#game-debug-level { min-width: 0; max-width: 58%; }
+
+#game-difficulty-setting[hidden] { display: none; }
+#game-difficulty-setting { flex-direction: column; gap: .5rem; }
+#game-difficulty {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: #20151e;
+}
+#game-difficulty button {
+  flex: 1;
+  min-width: 0;
+  padding: .42rem .25rem;
+  border: 0;
+  background: transparent;
+  color: var(--bone);
+  font: inherit;
+  font-size: .85rem;
+  cursor: pointer;
+}
+#game-difficulty button + button { border-left: 1px solid var(--line); }
+#game-difficulty button[aria-pressed="true"] {
+  background: #0e080d;
+  color: #ffe09a;
+  box-shadow: inset 0 2px 5px #0009;
+}
+#game-difficulty button:focus-visible { outline: 2px solid var(--koi); outline-offset: -2px; }
+#game-difficulty button:disabled { cursor: default; }
+#game-difficulty button:disabled[aria-pressed="false"] { opacity: .58; }
+
+.game-plates[data-mechanic="octopus-finale"] > :not(.game-octopus-results),
+.game-plates:not([data-mechanic="octopus-finale"]) > .game-octopus-results {
+  display: none;
+}
+
+.game-plates[data-mechanic="octopus"] > * {
+  display: none;
+}

@@ -1,15 +1,13 @@
   // ------------------------------------------------------------ the start --
 
-  /* The light in the mouth of a tunnel, coming from the edge of the screen at
-     (x, y). All of it is drawn, the half past the edge too: as the place
-     slides away that half comes on screen, over the tunnel's water, so the
-     light has no edge where the place ends. It goes under the rock. */
-  function mouthLight(x, y, reach) {
-    const pulse = 0.5 + Math.sin(clock * 2.4) * 0.5;
+  /* Available entrances are lit only in their stationary room. */
+  function mouthLight(x, y, reach, intensity = 1) {
+    if (move || fading || reach <= 0 || intensity <= 0) return;
+    const pulse = Portfolio.reduceMotion.matches ? 0.5 : 0.5 + Math.sin(clock * 2.4) * 0.5;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const glow = ctx.createRadialGradient(x, y, 0, x, y, reach);
-    glow.addColorStop(0, `rgba(255, 186, 120, ${0.10 + pulse * 0.08})`);
+    glow.addColorStop(0, `rgba(255, 186, 120, ${(0.10 + pulse * 0.08) * intensity})`);
     glow.addColorStop(1, 'rgba(255, 186, 120, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(x - reach, y - reach, reach * 2, reach * 2);
@@ -27,7 +25,7 @@
     const far = 90;
     const amp = clamp(wallW() * 0.16, 10, 22);
 
-    mouthLight(w, cy, wallW() + g * 1.6);
+    if (levels.length) mouthLight(w, cy, wallW() + g * 1.6);
 
     const upper = shapeOf('coral-up', () => rockShape(
       [[w + far, -far], [x0, -far], [x0, cy - g], [w + far, cy - g]],

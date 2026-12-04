@@ -21,7 +21,7 @@
       shownReviewWorld = world;
     }
     const practice = world.querySelector('[data-review-practice]');
-    if (practice) practice.hidden = !mechanicOf(current).canReviewPractice(level);
+    if (practice) practice.hidden = !mechanicOf(current, level.n).canReviewPractice(level);
   }
 
   if (reviewControls) {
@@ -32,22 +32,21 @@
     reviewControls.addEventListener('change', event => {
       if (!canReview() || !event.target.matches('[data-review-invulnerable]')) return;
       reviewInvulnerable = event.target.checked;
-      mechanicOf(current).setReviewInvulnerable(level, reviewInvulnerable);
+      mechanicOf(current, level.n).setReviewInvulnerable(level, reviewInvulnerable);
     });
     reviewControls.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button || !canReview()) return;
-      const mechanic = mechanicOf(current);
+      const mechanic = mechanicOf(current, level.n);
       if (button.id === 'game-review-next') {
-        goOn();
+        enterLevel(current, 1);
       } else if (button.hasAttribute('data-review-play')) {
-        reviewScenario = Number(reviewWorlds[current].querySelector('[data-review-scenario]').value);
-        fadeReset();
+        fadeReset(Number(reviewWorlds[current].querySelector('[data-review-scenario]').value));
       } else if (button.hasAttribute('data-review-practice')) {
         mechanic.startReviewPractice(level);
       } else if (button.dataset.reviewSound) {
         const effect = $(button.dataset.reviewSound).value;
-        const cue = mechanic.reviewSounds?.[effect];
+        const cue = mechanic.reviewSounds?.[effect] ?? mechanicOf(current, 0).reviewSounds?.[effect];
         if (cue) cue(level);
         else sound()?.[effect]?.();
       }

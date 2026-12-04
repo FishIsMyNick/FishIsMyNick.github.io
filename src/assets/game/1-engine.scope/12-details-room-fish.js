@@ -210,7 +210,7 @@
     const band = Math.max(b * 4, 60);
     if (scene === 'start' && x > w - wallW() && Math.abs(y - h / 2) < g) return [w + fishLen(), h / 2];
     if (scene === 'level') {
-      const m = mechanicOf(level.i);
+      const m = mechanicOf(level.i, level.n);
       const target = !level.won && m.aimExit?.(level, x, y);
       if (target) return target;
       if (x < band && Math.abs(y - h / 2) < g) return [-fishLen(), h / 2];
@@ -244,7 +244,7 @@
       side(-far, -far, w + far, inner.top);        // top
       side(-far, -far, b, h / 2 - g);              // left, open: the way back
       side(-far, h / 2 + g, b, h + far);
-      const right = !level.won && mechanicOf(level.i).rightWall?.(level);
+      const right = !level.won && mechanicOf(level.i, level.n).rightWall?.(level);
       if (right) {
         for (const box of right) side(box.l, box.t, box.r, box.b);
       } else if (level.opened.right) {                    // right, once it's broken open
@@ -255,7 +255,7 @@
         side(-far, h - foot, w / 2 - hole, h + far);
         side(w / 2 + hole, h - foot, w + far, h + far);
       } else side(-far, h - foot, w + far, h + far);
-      for (const box of mechanicOf(level.i).solids(level)) side(box.l, box.t, box.r, box.b, box);
+      for (const box of mechanicOf(level.i, level.n).solids(level)) side(box.l, box.t, box.r, box.b, box);
     } else if (scene === 'room') {
       const b = border();
       const hole = holeW() / 2;
@@ -270,23 +270,30 @@
 
   function collide() {
     const hw = halfW(), hh = halfH();
-    // a dash that has only just run out still counts: he's still going fast
-    const dash = fish.dash || (clock - fish.dashEnd < 0.15 ? fish.lastDash : null);
+    // A dash that has only just run out can still be the impact that
+    // reached this wall. Clear it on contact so corners play one thump.
     for (const r of walls()) {
-      const ox = Math.min(fish.x + hw, r.r) - Math.max(fish.x - hw, r.l);
-      const oy = Math.min(fish.y + hh, r.b) - Math.max(fish.y - hh, r.t);
+      const left = fish.x + hw - r.l, right = r.r - (fish.x - hw);
+      const top = fish.y + hh - r.t, bottom = r.b - (fish.y - hh);
+      const ox = Math.min(left, right), oy = Math.min(top, bottom);
       if (ox <= 0 || oy <= 0) continue;
+      const dash = fish.dash || (clock - fish.dashEnd < 0.15 ? fish.lastDash : null);
+      const roomDash = scene === 'room' && brain.goTo;
+      const pass = r.thing?.touch(!!dash, dash);
+      if (pass && !dash && !roomDash) continue;
 
-      if (r.thing && r.thing.touch(!!dash, dash)) continue;
-
-      if (ox < oy) {
-        fish.x += fish.x < (r.l + r.r) / 2 ? -ox : ox;
-        fish.vx = 0;
+      const nx = ox < oy ? left < right ? -1 : 1 : 0;
+      const ny = ox < oy ? 0 : top < bottom ? -1 : 1;
+      fish.x += nx * ox;
+      fish.y += ny * oy;
+      if ((dash || roomDash) && rebound(fish, nx, ny)) {
+        fish.bounceUntil = clock + 0.24;
+        fish.lastDash = null;
+        brain.goTo = null;
       } else {
-        fish.y += fish.y < (r.t + r.b) / 2 ? -oy : oy;
-        fish.vy = 0;
+        if (nx && fish.vx * nx < 0) fish.vx = 0;
+        if (ny && fish.vy * ny < 0) fish.vy = 0;
       }
-      if (fish.dash) { fish.dash = null; fish.vx *= 0.2; fish.vy *= 0.2; }
     }
   }
 
@@ -298,7 +305,15 @@
     if (!cleared[current]) cleared[current] = [];
     cleared[current][level.n] = true;
     beaten[current] = subsOf(current).every((sub, n) => sub.review || isCleared(current, n));
+    if (!Portfolio.fishHook.earned && level.balance === difficulty.presets.hard) {
+      (hardCleared[current] ??= [])[level.n] = true;
+      if (levels.every((_, i) => subsOf(i).every((sub, n) => sub.review || hardCleared[i]?.[n]))) {
+        Portfolio.fishHook.unlock();
+        showHookAchievement = true;
+      }
+    }
     level.titled = beaten[current] && level.n === lastSub(current);
+    updateDifficultySetting();
   }
 
   /* What a room is called: `Level 1.2`, or just `Level 1` once it's the
@@ -307,7 +322,7 @@
     const titled = beaten[i] && n === lastSub(i);
     const levelName = 'Level ' + levels[i].number;
     if (isReview(i, n)) return levelName + '.0';
-    return levelName + (titled || mechanicOf(i).wholeLevel ? '' : '.' + (n + (isReview(i, 0) ? 0 : 1)));
+    return levelName + (titled || mechanicOf(i, n).wholeLevel ? '' : '.' + (n + (isReview(i, 0) ? 0 : 1)));
   }
 
   function enterLevel(i, n, back = false) {
@@ -320,8 +335,14 @@
      sublevel before, and from its first, the level before. */
   function goBack() {
     const i = current, n = level.n;
-    if (!beaten[i] && n > 0) enterLevel(i, n - 1, true);
-    else if (i > 0) enterLevel(i - 1, lastSub(i - 1), true);
+    if (level.review && !isReview(i, n)) enterLevel(i, 0, true);
+    else if (n > 0 && (!beaten[i] || mechanicOf(i, n - 1).revisit)) enterLevel(i, n - 1, true);
+    else goBackWorld();
+  }
+
+  function goBackWorld() {
+    const i = current;
+    if (i > 0) enterLevel(i - 1, lastSub(i - 1), true);
     else begin('tunnel', { kind: 'start' }, data.back_kicker, data.title, true);
   }
 
@@ -331,7 +352,7 @@
     const i = current, n = level.n;
     if (n < lastSub(i)) { enterLevel(i, n + 1); return; }
     const next = i + 1;
-    if (next >= levels.length) begin('tunnel', { kind: 'start' }, data.end_kicker, data.end_title);
+    if (next >= levels.length) begin('tunnel', { kind: 'start', completedFrom: { i, lv: level } }, data.end_kicker, data.end_title);
     else enterLevel(next, beaten[next] ? lastSub(next) : 0);
   }
 
@@ -339,11 +360,14 @@
   function exits() {
     const { w, h } = view;
     if (scene === 'start' && fish.x > w - wallW() * 0.45) {
-      if (levels.length) enterLevel(0, beaten[0] ? lastSub(0) : 0);
+      if (here.completedFrom) {
+        const { i, lv } = here.completedFrom;
+        begin('tunnel', { kind: 'level', i, lv }, roomName(i, lv.n), levels[i].title, true);
+      } else if (levels.length) enterLevel(0, beaten[0] ? lastSub(0) : 0);
     } else if (scene === 'level') {
       // he follows the cursor only so close, so it's enough to be into the
       // opening: the walls keep him out of it everywhere else
-      const m = mechanicOf(level.i);
+      const m = mechanicOf(level.i, level.n);
       if (!level.won && m.exit?.(level)) return;
       if (fish.x - halfW() * 0.6 < border()) {
         goBack();
@@ -353,6 +377,6 @@
         begin('dive', { kind: 'room', i: current });
       }
     } else if (scene === 'room' && fish.y - halfH() * 0.6 < borderTop()) {
-      begin('rise', { kind: 'level', i: current, lv: makeLevel(current) });
+      begin('rise', { kind: 'level', i: current, lv: makeLevel(current, here.returnSub) });
     }
   }

@@ -49,6 +49,7 @@
   const roomSize = { scroll: 0, most: 0, client: 0, height: 0, top: null };
 
   function measureRoom() {
+    if (room.hidden) return;
     roomSize.scroll = room.scrollTop;
     roomSize.client = room.clientHeight;
     roomSize.height = room.scrollHeight;
@@ -74,7 +75,9 @@
     level = to.kind === 'level' ? to.lv : null;
     if (to.kind !== 'start') current = to.i;
     setScene(to.kind);
-    if (!level || !mechanicOf(level.i).deferPaintNear?.(level)) paintNear(to);
+    if (level) mechanicOf(level.i, level.n).arrived?.(level);
+    warmNextRoom(to);
+    if (!level || !mechanicOf(level.i, level.n).deferPaintNear?.(level)) paintNear(to);
   }
 
   /* The details room: the project's own detail page, borrowed from the
@@ -89,8 +92,11 @@
       roomBody.appendChild(article);
       article.hidden = false;
     }
+    const hidden = room.hidden;
+    room.hidden = false;
     room.scrollTop = 0;
     measureRoom();
+    room.hidden = hidden;
   }
 
   function emptyRoom() {

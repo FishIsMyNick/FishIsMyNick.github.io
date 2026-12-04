@@ -31,8 +31,8 @@
    Nothing fades between places: they are laid end to end and slid past,
    picking up speed and losing it again. One canvas draws all of it, under
    the text, and the text of each place slides with it. The levels and their order are
-   game.levels in site.yaml; every number is the `game` block of
-   aquarium.yaml. 08-game/1-view.js opens and closes the view and calls enter() and
+   declared in game.yaml. Encounter tuning comes from difficulty-settings.yaml.
+   08-game/1-view.js opens and closes the view and calls enter() and
    leave() here, so nothing runs while it's shut. */
 
 
@@ -45,6 +45,13 @@
   let data = {};
   try { data = JSON.parse(dataEl.textContent); } catch (err) { return; }
   const levels = data.levels || [];
+  const difficulty = Aquarium.get('game.difficulty');
+  const difficultyStorage = 'portfolio-game-difficulty';
+  let difficultyKey = difficulty.default;
+  try {
+    const saved = localStorage.getItem(difficultyStorage);
+    if (Object.hasOwn(difficulty.presets, saved)) difficultyKey = saved;
+  } catch {}
 
   const { clamp, lerp, rand, mix, css } = Aquarium;
   const num = (key, fallback) => {

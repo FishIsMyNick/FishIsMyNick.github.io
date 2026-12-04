@@ -578,3 +578,131 @@ body.is-titled .pond-quote { opacity: 0; visibility: hidden; }
 .slider:focus-visible { outline: 2px solid var(--koi); outline-offset: 3px; }
 
 body.detail-open { overflow: hidden; }
+
+/* Portfolio settings dialogs */
+.settings-actions {
+  display: grid;
+  cursor: default;
+  gap: .45rem;
+}
+.settings-actions button,
+.feedback-actions button {
+  padding: .5rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(220, 248, 253, .07);
+  color: var(--bone);
+  font: 600 .8125rem var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.settings-actions button:hover,
+.feedback-actions button:hover { background: rgba(220, 248, 253, .15); }
+
+.portfolio-dialog {
+  width: min(38rem, calc(100% - 2rem));
+  max-height: min(44rem, calc(100dvh - 2rem));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #0c2831;
+  color: var(--bone);
+  font-family: var(--sans);
+  box-shadow: 0 18px 55px rgba(0, 5, 8, .55);
+}
+.portfolio-dialog[open] { display: flex; flex-direction: column; }
+.portfolio-dialog::backdrop { background: rgba(0, 10, 15, .7); }
+body:has(.portfolio-dialog[open]) { overflow: hidden; }
+.portfolio-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem clamp(1rem, 4vw, 1.5rem);
+  border-bottom: 1px solid var(--line-soft);
+}
+.portfolio-dialog-head h2 { margin: 0; font-size: clamp(1.15rem, 4vw, 1.5rem); }
+.portfolio-dialog-close {
+  position: relative;
+  display: block;
+  appearance: none;
+  box-sizing: border-box;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+.portfolio-dialog-close .icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 1.25rem;
+  height: 1.25rem;
+  pointer-events: none;
+}
+.portfolio-dialog-close:hover { background: rgba(220, 248, 253, .12); }
+.portfolio-dialog-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1rem clamp(1rem, 4vw, 1.5rem) 1.5rem;
+}
+.portfolio-dialog-note,
+.patch-note time,
+.feedback-form label span { color: var(--silt); font-size: .8125rem; }
+.portfolio-dialog-note { margin: 0; }
+.patch-note + .patch-note { border-top: 1px solid var(--line-soft); margin-top: 1.25rem; padding-top: 1.25rem; }
+.patch-note h3 { margin: .25rem 0 .45rem; font-size: 1.125rem; }
+.patch-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-form { display: grid; gap: .85rem; }
+.feedback-form label { display: block; font-size: .875rem; font-weight: 600; }
+.feedback-form label span { font-weight: 400; }
+.feedback-form :is(input:not([type="radio"]), textarea) {
+  display: block;
+  width: 100%;
+  margin-top: .35rem;
+  padding: .6rem .75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(0, 12, 18, .55);
+  color: inherit;
+  font: 1rem var(--sans);
+}
+.feedback-form textarea { resize: vertical; }
+.feedback-actions { display: grid; justify-items: start; gap: .55rem; }
+
+.feedback-rating {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.feedback-rating legend { padding: 0; font-size: .875rem; font-weight: 600; }
+.feedback-rating legend span { color: var(--silt); font-weight: 400; }
+.feedback-rating-options { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; }
+.feedback-rating .feedback-face { position: relative; cursor: pointer; }
+.feedback-face input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+.feedback-rating .feedback-face span {
+  display: grid;
+  place-items: center;
+  width: 2.55rem;
+  height: 2.55rem;
+  border: 1px solid var(--line);
+  border-radius: .55rem;
+  background: rgba(220, 248, 253, .05);
+  font-size: 1.35rem;
+}
+.feedback-face:hover span,
+.feedback-face input:checked + span { border-color: var(--bone); background: rgba(220, 248, 253, .16); }
+.feedback-face input:focus-visible + span { outline: 2px solid var(--bone); outline-offset: 2px; }

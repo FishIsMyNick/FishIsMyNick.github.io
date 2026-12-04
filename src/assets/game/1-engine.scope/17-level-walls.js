@@ -71,8 +71,29 @@
     const seed = 5 + lv.i * 3;
     const custom = !lv.titled && customRock(lv);
     if (custom) return bakeOutlines(custom.key, custom.outlines, lv.i);
-    return bakeRock(`level${lv.i}:${lv.gone.right}:${lv.gone.bottom}`,
-                    () => levelRock(lv).forEach(piece => drawRock(piece, seed)));
+    const finishRoom = mechanicName(lv.i, lv.n) === 'octopus-finale';
+    return bakeRock(`level${lv.i}:${lv.gone.right}:${lv.gone.bottom}:${finishRoom}`, () => {
+      const shapes = levelRock(lv);
+      shapes.forEach(piece => drawRock(piece, seed));
+      if (!finishRoom) return;
+      // Let the lip shadows fade into the passage over the same distance
+      // that its own shadows fade out. The solid rock stays opaque.
+      const { w, h } = view;
+      const clear = new Path2D();
+      clear.rect(-OVERLAP, -OVERLAP, w + OVERLAP * 2, h + OVERLAP * 2);
+      shapes.forEach(shape => clear.addPath(shape.outline));
+      ctx.save();
+      ctx.clip(clear, 'evenodd');
+      ctx.globalCompositeOperation = 'destination-out';
+      for (const [outer, inner] of [[-OVERLAP, 0], [w + OVERLAP, w]]) {
+        const fade = ctx.createLinearGradient(outer, 0, inner, 0);
+        fade.addColorStop(0, '#000');
+        fade.addColorStop(1, 'transparent');
+        ctx.fillStyle = fade;
+        ctx.fillRect(Math.min(outer, inner), 0, OVERLAP, h);
+      }
+      ctx.restore();
+    });
   }
 
   function frameOf(lv) {
@@ -92,14 +113,17 @@
     stepBreaks(lv);
     const right = lv.opened.right, bottom = lv.opened.bottom;
 
-    const m = mechanicOf(lv.i);
+    const m = mechanicOf(lv.i, lv.n);
     if (m.under) m.under(lv);
 
-    // the way back is always lit, and the way on once it's open: while it's
-    // breaking it has a light of its own (drawOpeningGlow)
-    const reach = wallsOf(lv).x + g * 1.6;
-    if (lv.won || !m.hideLeftMouth?.(lv)) mouthLight(0, cy, reach);
-    if (right && lv.glowAt.right === undefined) mouthLight(w, cy, reach);
+    const free = !m.holds?.(lv);
+    const wall = wallsOf(lv);
+    const reach = wall.x + g * 1.6;
+    if ((free && (!m.hideLeftMouth?.(lv) || lv.won)) || m.canEnterLeft?.(lv)) mouthLight(0, cy, reach);
+    if (free) {
+      if (right) mouthLight(w, cy, reach);
+      if (bottom) mouthLight(w / 2, h, wall.y + H * 1.6);
+    }
 
     // one seed for all of it, so the pits stay put when the wall is cut up
     const offset = !lv.titled && m.rockOffset?.(lv);
@@ -114,7 +138,6 @@
                          || y < b * 3;   // the title and the buttons in the top wall
     if (lv.titled || !customRock(lv)) coralOn(shapeOf('solid' + lv.i, () => solidRock(lv)), 9, seed, 0.7, clear);
 
-    drawOpeningGlow(lv);
     drawCracks(lv);
     drawDebris(lv);
 

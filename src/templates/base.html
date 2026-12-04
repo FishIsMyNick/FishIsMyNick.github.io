@@ -77,6 +77,31 @@
       </span>
       <input type="checkbox" class="switch" id="scroll-lock">
     </label>
+    <div class="setting setting--game" id="game-difficulty-setting" hidden>
+      <span class="setting-text">
+        <span class="setting-name" id="game-difficulty-label">Difficulty</span>
+        <span class="setting-note" id="game-difficulty-note">Change in the starting room or a completed world’s title room.</span>
+      </span>
+      <div id="game-difficulty" role="group" aria-labelledby="game-difficulty-label" aria-describedby="game-difficulty-note">
+        {% for key, preset in aquarium.game.difficulty.presets.items() %}
+        <button type="button" data-difficulty="{{ key }}" aria-pressed="{{ 'true' if key == aquarium.game.difficulty.default else 'false' }}" disabled>{{ preset.label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% if test_build is defined %}
+    <label class="setting setting--range" for="game-debug-damage" id="game-debug-damage-setting" hidden>
+      <span class="setting-text">
+        <span class="setting-name">Debug player damage</span>
+        <output class="setting-value" id="game-debug-damage-value" for="game-debug-damage">1×</output>
+      </span>
+      <input type="range" class="slider" id="game-debug-damage" min="0" max="10" step="0.5" value="1">
+    </label>
+    <div class="setting" id="game-debug-level-setting" hidden>
+      <label class="setting-name" for="game-debug-level">Debug level</label>
+      <select id="game-debug-level"></select>
+      <button type="button" id="game-debug-load">Load</button>
+    </div>
+    {% endif %}
     <label class="setting setting--range setting--page" for="dive-speed">
       <span class="setting-text">
         <span class="setting-name">Dive speed</span>
@@ -86,8 +111,13 @@
              min="{{ aquarium.fish.escort_speed_min }}" max="{{ aquarium.fish.escort_speed_max }}" step="50"
              value="{{ aquarium.fish.escort_speed }}">
     </label>
+    <div class="setting setting--page settings-actions">
+      <button type="button" data-settings-dialog="patch-notes-dialog" aria-haspopup="dialog" aria-controls="patch-notes-dialog">Patch notes</button>
+      <button type="button" data-settings-dialog="feedback-dialog" aria-haspopup="dialog" aria-controls="feedback-dialog">Tell me what you think</button>
+    </div>
   </div>
 </div>
+{% include "partials/settings-dialogs.html" %}
 
 <main id="main">
 {% include "sections/title.html" %}

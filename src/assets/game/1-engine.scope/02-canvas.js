@@ -24,6 +24,10 @@
 
   function bake(key, cw, ch, paint, scale) {
     let c = baked.get(key);
+    if (c) {
+      baked.delete(key);
+      baked.set(key, c);
+    }
     if (!c) {
       c = paintOn(cw, ch, paint, softCanvas(), scale);
       paintNow(c);
@@ -50,32 +54,80 @@
     ctx.drawImage(rock, -OVERLAP, -OVERLAP, view.w + OVERLAP * 2, view.h + OVERLAP * 2);
   }
 
-  /* Painting a piece of rock takes long enough to show, so what's coming is
-     painted ahead, a piece at a time, whenever the browser has a moment.
-     Only what's coming next, see paintNear. */
   const ahead = [];
-  let aheadBusy = false;
+  const priorityPaint = [];
+  const transitionPaint = [];
+  let paintRequest = null;
+  let paintCost = 4;
+  const idlePaint = typeof window.requestIdleCallback === 'function';
+
+  function nextPaintQueue() {
+    if (transitionPaint.length) return transitionPaint;
+    if (move) return null;
+    return priorityPaint.length ? priorityPaint : ahead;
+  }
+
+  function schedulePaint() {
+    if (paintRequest !== null || !running || !nextPaintQueue()?.length) return;
+    const next = deadline => {
+      paintRequest = null;
+      if (!running) return;
+      const queue = nextPaintQueue();
+      // Run one job at a time. A timed-out job can proceed on a busy page
+      // without releasing the entire queue into a single frame.
+      try {
+        if (queue?.length && (deadline.didTimeout || deadline.timeRemaining() >= paintCost)) runPaint(queue);
+      } finally {
+        schedulePaint();
+      }
+    };
+    paintRequest = idlePaint
+      ? window.requestIdleCallback(next, { timeout: move || priorityPaint.length ? 140 : 700 })
+      : setTimeout(() => next({ didTimeout: true }), 50);
+  }
+
+  function runPaint(queue) {
+    const started = performance.now();
+    queue.shift()();
+    paintCost = clamp(paintCost * 0.75 + (performance.now() - started) * 0.25, 1, 12);
+  }
+
+  function clearPaint() {
+    if (paintRequest !== null) {
+      if (idlePaint) window.cancelIdleCallback(paintRequest);
+      else clearTimeout(paintRequest);
+    }
+    paintRequest = null;
+    transitionPaint.length = priorityPaint.length = ahead.length = 0;
+    paintCost = 4;
+  }
 
   function paintAhead(...jobs) {
     ahead.push(...jobs);
-    if (aheadBusy) return;
-    aheadBusy = true;
-    const idle = window.requestIdleCallback
-      ? fn => requestIdleCallback(fn, { timeout: 500 })
-      : fn => setTimeout(fn, 120);
-    const next = () => {
-      const job = ahead.shift();
-      if (!job || !running) { ahead.length = 0; aheadBusy = false; return; }
-      job();
-      idle(next);
-    };
-    idle(next);
+    schedulePaint();
   }
 
-  /* As much of it as fits in `ms`, all at once: for when nobody can see. */
+  function paintNext(...jobs) {
+    priorityPaint.unshift(...jobs);
+    schedulePaint();
+  }
+
+  function paintForTransition(jobs) {
+    transitionPaint.length = 0;
+    transitionPaint.push(...jobs);
+    if (paintRequest !== null) {
+      if (idlePaint) window.cancelIdleCallback(paintRequest);
+      else clearTimeout(paintRequest);
+      paintRequest = null;
+    }
+    schedulePaint();
+  }
+
   function paintAheadNow(ms) {
     const until = performance.now() + ms;
-    while (ahead.length && performance.now() < until) ahead.shift()();
+    while ((priorityPaint.length || ahead.length) && performance.now() < until) {
+      runPaint(priorityPaint.length ? priorityPaint : ahead);
+    }
   }
 
   function bakeRock(key, paint) {
@@ -84,6 +136,36 @@
       ctx.translate(OVERLAP, OVERLAP);
       paint();
     });
+  }
+
+  let canvasDpr = 1;
+  let resolutionFrames = 0, slowFrames = 0;
+
+  function setCanvasResolution(dpr) {
+    canvasDpr = dpr;
+    canvas.width = Math.round(view.w * dpr);
+    canvas.height = Math.round(view.h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    resolutionFrames = slowFrames = 0;
+  }
+
+  function adjustCanvasResolution(adaptive, frameMs) {
+    if (!adaptive) {
+      if (canvasDpr !== view.dpr) setCanvasResolution(view.dpr);
+      resolutionFrames = slowFrames = 0;
+      return;
+    }
+    // Ignore suspended frames and leave isolated stalls out of the quality decision.
+    if (!frameMs || frameMs > 150 || document.hidden) {
+      resolutionFrames = slowFrames = 0;
+      return;
+    }
+    if (canvasDpr <= 1) return;
+    resolutionFrames++;
+    if (frameMs > 19) slowFrames++;
+    if (resolutionFrames < 36) return;
+    if (slowFrames >= 12) setCanvasResolution(Math.max(1, canvasDpr * 0.8));
+    resolutionFrames = slowFrames = 0;
   }
 
   function resize() {
@@ -95,13 +177,12 @@
     const size = `${view.w}x${view.h}@${view.dpr}`;
     if (resize.size !== size) {
       resize.size = size;
+      clearPaint();
       baked.clear();
       shapes.clear();
       near.clear();
     }
-    canvas.width = Math.round(view.w * view.dpr);
-    canvas.height = Math.round(view.h * view.dpr);
-    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    setCanvasResolution(view.dpr);
     layer.style.setProperty('--gap', gapH() + 'px');
     // on the root: the corner buttons, outside the layer, sit in the rock too
     document.documentElement.style.setProperty('--rock', border() + 'px');

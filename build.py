@@ -98,11 +98,13 @@ def load_content(test=False):
         "hobby": read("hobby.yaml"),
         "experience": read("experience.yaml"),
         "aquarium": read("aquarium.yaml"),
+        "patch_notes": load_patch_notes(read("patch-notes.yaml")),
     }
     # Game Mode has a file of its own; the rest of the build sees its words as
     # site.game and its numbers as aquarium.game.
     game = read("game.yaml")
     data["aquarium"]["game"] = game.pop("settings", {})
+    data["aquarium"]["game"]["difficulty"] = load_difficulty(read("difficulty-settings.yaml"), game)
     data["site"]["game"] = game
 
     # The hero panels were called `showcase` before; either name works.
@@ -115,15 +117,145 @@ def load_content(test=False):
     return data
 
 
+def load_patch_notes(entries):
+    if entries == {}:
+        return []
+    if not isinstance(entries, list):
+        sys.exit("src/content/patch-notes.yaml must contain a list of patch notes.")
+    notes = []
+    for index, entry in enumerate(entries, 1):
+        where = f"src/content/patch-notes.yaml entry {index}"
+        if not isinstance(entry, dict) or not all(
+            isinstance(entry.get(field), str) and entry[field].strip() for field in ("title", "description")
+        ):
+            sys.exit(f"{where} needs a title and description.")
+        day = entry.get("date")
+        if isinstance(day, str):
+            try:
+                day = date.fromisoformat(day)
+            except ValueError:
+                day = None
+        if type(day) is not date:
+            sys.exit(f"{where} needs a date in YYYY-MM-DD format.")
+        notes.append({"title": entry["title"].strip(), "date": day, "description": entry["description"].strip()})
+    return sorted(notes, key=lambda note: note["date"], reverse=True)
+
+
+def load_difficulty(config, game):
+    """Validate the complete preset matrix before templates serialize it."""
+    import math
+
+    fields = {
+        "stream": (
+            "health bubble_damage bubble_interval bubble_speed player_speed "
+            "enemy_health puffer_health jelly_health swordfish_health spine_damage "
+            "jelly_damage_per_second swordfish_damage debris_damage enemy_damage "
+            "enemy_speed extra_enemies wave_interval max_wave_size max_enemies "
+            "stage_time score_multiplier power_bonus fresh_water_health fresh_water_heal "
+            "blaster_interval scales_damage scales_heal flipper_speed flipper_stage_time"
+        ),
+        "airship": (
+            "player_health player_damage player_interval player_shot_speed player_handling "
+            "puffer_health jelly_health shark_health escort_damage shark_damage "
+            "escort_interval_min escort_interval_max shark_interval enemy_shot_speed enemy_handling"
+        ),
+        "cave": (
+            "player_health swordfish_health shark_health bubble_damage spotted_dash_damage "
+            "unseen_dash_damage swim_speed dash_speed bubble_speed bubble_interval "
+            "enemy_damage enemy_attack_interval sight_range jelly_health jelly_speed jelly_damage"
+        ),
+        "octopus": (
+            "player_health boss_health bubble_damage dash_damage weak_spot_multiplier "
+            "swim_speed dash_speed bubble_interval bubble_speed ink_damage ink_speed ink_burst "
+            "ink_interval slap_damage slap_count sneak_min sneak_max attack_recovery"
+        ),
+    }
+    counts = {"extra_enemies", "max_wave_size", "max_enemies",
+              "ink_burst", "slap_count", "sneak_min", "sneak_max"}
+
+    def fail(message):
+        sys.exit(f"difficulty-settings.yaml: {message}")
+
+    keys = ("easy", "medium", "hard")
+    default = config.get("default") if isinstance(config, dict) else None
+    if default not in keys:
+        fail("default must be easy, medium, or hard")
+    presets = {key: {"label": key.title(), "puzzle": {}} for key in keys}
+
+    def triple(values, path):
+        if not isinstance(values, list) or len(values) != len(keys):
+            fail(f"{path} needs three entries in Easy, Medium, Hard order")
+        return values
+
+    for section, names in fields.items():
+        values = config.get(section)
+        if not isinstance(values, dict) or set(values) != set(names.split()):
+            fail(f"{section} requires exactly these fields: {names}")
+        for preset in presets.values():
+            preset[section] = {}
+        for name, entries in values.items():
+            path = f"{section}.{name}"
+            for key, value in zip(keys, triple(entries, path)):
+                if type(value) not in (int, float) or not math.isfinite(value):
+                    fail(f"{path} ({key}) must be a finite number")
+                if name in counts and type(value) is not int:
+                    fail(f"{path} ({key}) must be an integer")
+                if value < 0 or (value == 0 and name != "extra_enemies"):
+                    fail(f"{path} ({key}) is out of range")
+                presets[key][section][name] = value
+
+    rooms = config.get("puzzle")
+    references = [sub.get("puzzle") for level in game["levels"] for sub in level.get("sublevels", [])
+                  if sub.get("mechanic", level.get("mechanic")) == "pushpuzzle"]
+    if not isinstance(rooms, dict) or any(not isinstance(ref, str) or ref not in rooms for ref in references):
+        fail("every push puzzle in game.yaml must reference a puzzle room")
+    for room, values in rooms.items():
+        path = f"puzzle.{room}"
+        if not isinstance(values, dict) or set(values) != {"field", "moves", "stars"}:
+            fail(f"{path} requires field, moves and stars")
+        variants = {name: triple(value, f"{path}.{name}") for name, value in values.items()}
+        grids = []
+        for index, key in enumerate(keys):
+            field, moves, stars = (variants[name][index] for name in ("field", "moves", "stars"))
+            if not isinstance(field, list) or not field or any(not isinstance(row, str) for row in field):
+                fail(f"{path}.field ({key}) needs rows of space-separated tiles")
+            grid = [row.split() for row in field]
+            tiles = [tile for row in grid for tile in row]
+            if (not grid[0] or any(len(row) != len(grid[0]) for row in grid)
+                    or set(tiles) - set("OXHCASG")
+                    or tiles.count("S") != 1 or tiles.count("G") != 1):
+                fail(f"{path}.field ({key}) needs a rectangular grid with one start and one chest")
+            if type(moves) is not int or moves <= 0:
+                fail(f"{path}.moves ({key}) must be a positive integer")
+            if (not isinstance(stars, list) or len(stars) != 3
+                    or any(type(value) is not int or value <= 0 for value in stars)
+                    or stars != sorted(stars)):
+                fail(f"{path}.stars ({key}) needs three ascending positive move counts")
+            grids.append(tuple(tuple(row) for row in grid))
+            presets[key]["puzzle"][room] = {"field": field, "moves": moves, "stars": stars}
+        if len(set(grids)) != len(keys):
+            fail(f"{path}.field needs a distinct layout for each difficulty")
+
+    for key, preset in presets.items():
+        if preset["airship"]["escort_interval_min"] > preset["airship"]["escort_interval_max"]:
+            fail(f"{key}.airship escort interval range is reversed")
+        if preset["octopus"]["sneak_min"] > preset["octopus"]["sneak_max"]:
+            fail(f"{key}.octopus sneak count range is reversed")
+    return {"default": default, "presets": presets}
+
+
 def configure_test_build(data, config):
     levels = data["site"]["game"]["levels"]
-    current = config["current_world"]
-    if not any(level["project"] == current for level in levels):
+    current = config.get("current_world")
+    if current is not None and not any(level["project"] == current for level in levels):
         sys.exit(f"Unknown test build world: {current}")
 
     data["test_build"] = config["number"]
+    data["test_review_rooms"] = config.get("review_rooms", True)
     for index, level in enumerate(levels, 1):
         level.setdefault("number", index)
+        if not data["test_review_rooms"]:
+            continue
         world = config["worlds"].get(level["project"], {})
         sublevels = level.get("sublevels", [{}])
         level["sublevels"] = [
@@ -132,7 +264,8 @@ def configure_test_build(data, config):
         ]
         level["review_sounds"] = config["shared_sounds"] + world.get("sounds", [])
 
-    levels.sort(key=lambda level: level["project"] != current)
+    if current is not None:
+        levels.sort(key=lambda level: level["project"] != current)
 
 
 # Two ways to keep something in the content files without it reaching the page:
@@ -287,6 +420,10 @@ def validate(data):
             problems.append(f"game.yaml: levels item {i} has the mechanic "
                             f"'{level['mechanic']}', but there is no "
                             f"{MECHANICS_DIR.relative_to(ROOT).as_posix()}/{level['mechanic']}.js")
+        if isinstance(level, dict):
+            for n, sub in enumerate(level.get("sublevels", []), 1):
+                if isinstance(sub, dict) and "mechanic" in sub and sub["mechanic"] not in mechanics:
+                    problems.append(f"game.yaml: levels item {i}, sublevel {n} has unknown mechanic '{sub['mechanic']}'")
 
     aq = data["aquarium"]
     for block in ("bowl", "glass", "fish", "water", "depth", "shoal", "panels", "sound"):

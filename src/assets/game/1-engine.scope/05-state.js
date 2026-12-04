@@ -21,10 +21,13 @@
   let level = null;          // the level he's in: crate, won
   const beaten = [];         // levels with every sublevel done
   const cleared = [];        // each level's sublevels done so far
+  const hardCleared = [];
+  const hookAchievement = $('game-hook-achievement');
+  let showHookAchievement = false;
   const bubbles = [];
   const kept = {};           // what mechanics keep for the whole run through the game
   let running = false;
-  let fading = false;        // going to black for a reset: he holds still
+  let fading = false;        // going to black for a reset or defeat: he holds still
   let inSettings = false;    // the settings are open: no input reaches the game
   let paused = false;        // ...and if it runs on a clock, everything waits
   let raf = 0;
@@ -33,4 +36,5 @@
   function setScene(name) {
     scene = name;
     layer.dataset.scene = name;
+    updateDifficultySetting();
   }

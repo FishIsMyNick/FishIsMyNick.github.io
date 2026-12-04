@@ -27,12 +27,16 @@
     const off = view.w / 2 - fish.x;
     const side = hurry && Math.abs(off) > 4 ? Math.sign(off) : fish.flip >= 0 ? 1 : -1;
     const p1 = entry(to, how);
-    const handoff = across && to.kind === 'level' ? mechanicOf(to.i).entrySpeed?.(to.lv) || 0 : 0;
+    const handoff = across && to.kind === 'level' ? mechanicOf(to.i, to.lv.n).entrySpeed?.(to.lv) || 0 : 0;
+    const sizeOf = place => place.kind === 'level' && mechanicOf(place.i, place.lv.n).transitionFishLength?.(place.lv);
+    const fromLen = sizeOf(here), toLen = sizeOf(to);
+    const fishSizes = fromLen || toLen ? [fromLen || fishLen(), toLen || fullLen()] : null;
+    if (to.kind === 'room') fillRoom(to.i);
     move = {
       kind, fork, from: here, to, dur, at: clock,
       across, size, length: Math.round(size * long), dir,
       p0: { x: fish.x, y: fish.y },
-      p1, handoff,
+      p1, handoff, fishSizes,
       c0: waterOf(here, ends[0]),
       c1: waterOf(to, ends[1]),
       crossColors: across ? [here, to].map(place => ['top', 'bottom'].map(edge => waterOf(place, edge))) : null,
@@ -48,7 +52,7 @@
     fish.vx = fish.vy = 0;
     brain.goTo = brain.target = brain.hovered = brain.roll = null;
     brain.nextRoll = 0;
-    if (to.kind === 'room') fillRoom(to.i);
+    warmTransition(move);
     setScene(kind);
     if (across) {
       hud.tunnelTop.textContent = top || '';
@@ -66,6 +70,7 @@
     fish.vy = m.kind === 'rise' ? -60 : 0;
     if (m.from.kind === 'room') emptyRoom();
     arrive(m.to);
+    schedulePaint();
   }
 
   function tintOf(i) {

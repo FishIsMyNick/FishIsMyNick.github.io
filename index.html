@@ -14,8 +14,8 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Newsreader:opsz,wght@6..72,300..500&display=swap" rel="stylesheet">
 <script>(function(h){if('scrollRestoration' in history)history.scrollRestoration='manual';h.classList.add('has-js','is-booting');setTimeout(function(){h.classList.remove('is-booting');if(!window.Aquarium)h.classList.remove('has-js')},4000)})(document.documentElement);</script>
-<link rel="stylesheet" href="styles.css?v=b85c2686f6">
-<script src="script.js?v=3cca5aa6c0" defer></script>
+<link rel="stylesheet" href="styles.css?v=d967d25ace">
+<script src="script.js?v=7a440d2d4f" defer></script>
 </head>
 <body>
 
@@ -282,13 +282,38 @@
     "woosh_peak": 0.2,
     "splash": 0.9,
     "big_splash": 0.6,
+    "music": {
+      "orb": "media/audio/music/orb.mp3",
+      "white_room": "media/audio/music/white-room-music.mp3"
+    },
     "files": {
       "shatter": "media/audio/sfx/glass-break.mp3",
       "splash": "media/audio/sfx/splash.mp3",
       "big_splash": "media/audio/sfx/splash-big.mp3",
       "crumble": "media/audio/sfx/crumbling.mp3",
+      "door_slam": "media/audio/sfx/door-slam.mp3",
       "woosh": "media/audio/sfx/woosh-single.mp3",
-      "ding": "media/audio/sfx/ding.mp3"
+      "bloop": "media/audio/sfx/bloop.mp3",
+      "splat": "media/audio/sfx/ink-splat.mp3",
+      "stretch_squash": "media/audio/sfx/stretch-squash.mp3",
+      "ding": "media/audio/sfx/ding.mp3",
+      "eagle": "media/audio/sfx/eagle.mp3",
+      "cannon_light": "media/audio/sfx/cannon-shot-light.mp3",
+      "cannon_medium": "media/audio/sfx/cannon-shot-medium.mp3",
+      "cannon_heavy": "media/audio/sfx/cannon-shot-heavy.mp3",
+      "ship_hit_1": "media/audio/sfx/ship-hit/ship-hit-1.mp3",
+      "ship_hit_2": "media/audio/sfx/ship-hit/ship-hit-2.mp3",
+      "ship_hit_3": "media/audio/sfx/ship-hit/ship-hit-3.mp3",
+      "ship_hit_4": "media/audio/sfx/ship-hit/ship-hit-4.mp3",
+      "ship_hit_5": "media/audio/sfx/ship-hit/ship-hit-5.mp3",
+      "thump_1": "media/audio/sfx/thumps/thump-1.mp3",
+      "thump_2": "media/audio/sfx/thumps/thump-2.mp3",
+      "thump_3": "media/audio/sfx/thumps/thump-3.mp3",
+      "thump_4": "media/audio/sfx/thumps/thump-4.mp3",
+      "thump_5": "media/audio/sfx/thumps/thump-5.mp3",
+      "thump_6": "media/audio/sfx/thumps/thump-6.mp3",
+      "sword_slash": "media/audio/sfx/sword-slash.mp3",
+      "wood_break": "media/audio/sfx/wood-breaking/wood-break-1.mp3"
     }
   },
   "game": {
@@ -316,7 +341,420 @@
     "reveal_time": 1.4,
     "hat_x": 0.78,
     "hat_y": 0.2,
-    "hat_size": 0.34
+    "hat_size": 0.34,
+    "difficulty": {
+      "default": "easy",
+      "presets": {
+        "easy": {
+          "label": "Easy",
+          "puzzle": {
+            "room_1": {
+              "field": [
+                "X X O O O O O O",
+                "X O H H X X O O",
+                "S H O O O O X G",
+                "O O O H O O X X",
+                "X O O O O O O O"
+              ],
+              "moves": 15,
+              "stars": [
+                13,
+                14,
+                15
+              ]
+            },
+            "room_2": {
+              "field": [
+                "O H O O O C O O",
+                "O O X X C X X O",
+                "S O C O O O X G",
+                "O O O C O O O X",
+                "O X X O O O O X"
+              ],
+              "moves": 15,
+              "stars": [
+                13,
+                14,
+                15
+              ]
+            },
+            "room_3": {
+              "field": [
+                "O O O O O O O X",
+                "O H O H O O O X",
+                "S O X C O X X G",
+                "O C X A X X O O",
+                "O O X A C O O O"
+              ],
+              "moves": 18,
+              "stars": [
+                16,
+                17,
+                18
+              ]
+            }
+          },
+          "stream": {
+            "health": 100,
+            "bubble_damage": 3,
+            "bubble_interval": 0.23,
+            "bubble_speed": 590,
+            "player_speed": 1,
+            "enemy_health": 1,
+            "puffer_health": 10,
+            "jelly_health": 5,
+            "swordfish_health": 40,
+            "spine_damage": 2,
+            "jelly_damage_per_second": 1,
+            "swordfish_damage": 15,
+            "debris_damage": 8,
+            "enemy_damage": 1,
+            "enemy_speed": 1,
+            "extra_enemies": 0,
+            "wave_interval": 6.3,
+            "max_wave_size": 4,
+            "max_enemies": 14,
+            "stage_time": 1,
+            "score_multiplier": 1,
+            "power_bonus": 2,
+            "fresh_water_health": 15,
+            "fresh_water_heal": 25,
+            "blaster_interval": 0.6,
+            "scales_damage": 0.7,
+            "scales_heal": 15,
+            "flipper_speed": 1.2,
+            "flipper_stage_time": 0.8
+          },
+          "airship": {
+            "player_health": 100,
+            "player_damage": 5,
+            "player_interval": 1,
+            "player_shot_speed": 1000,
+            "player_handling": 1,
+            "puffer_health": 30,
+            "jelly_health": 30,
+            "shark_health": 150,
+            "escort_damage": 3,
+            "shark_damage": 8,
+            "escort_interval_min": 1,
+            "escort_interval_max": 1.5,
+            "shark_interval": 3,
+            "enemy_shot_speed": 1,
+            "enemy_handling": 1
+          },
+          "cave": {
+            "player_health": 100,
+            "swordfish_health": 50,
+            "shark_health": 200,
+            "jelly_health": 15,
+            "jelly_speed": 57,
+            "jelly_damage": 2,
+            "bubble_damage": 10,
+            "spotted_dash_damage": 30,
+            "unseen_dash_damage": 50,
+            "swim_speed": 295,
+            "dash_speed": 1050,
+            "bubble_speed": 680,
+            "bubble_interval": 1,
+            "enemy_damage": 1,
+            "enemy_attack_interval": 1,
+            "sight_range": 1
+          },
+          "octopus": {
+            "player_health": 100,
+            "boss_health": 720,
+            "bubble_damage": 10,
+            "dash_damage": 35,
+            "weak_spot_multiplier": 2,
+            "swim_speed": 275,
+            "dash_speed": 880,
+            "bubble_interval": 0.46,
+            "bubble_speed": 620,
+            "ink_damage": 10,
+            "ink_speed": 400,
+            "ink_burst": 3,
+            "ink_interval": 0.22,
+            "slap_damage": 15,
+            "slap_count": 8,
+            "sneak_min": 4,
+            "sneak_max": 5,
+            "attack_recovery": 1.35
+          }
+        },
+        "medium": {
+          "label": "Medium",
+          "puzzle": {
+            "room_1": {
+              "field": [
+                "O O O H O O O H",
+                "O X X X O X O O",
+                "S X O O O X O G",
+                "X O O O X O H O",
+                "O X O O O O H X"
+              ],
+              "moves": 21,
+              "stars": [
+                17,
+                19,
+                21
+              ]
+            },
+            "room_2": {
+              "field": [
+                "O O O X C O O O",
+                "O O X X O C X O",
+                "S O X O O O X G",
+                "O O X X X C O X",
+                "X O C O O O X O"
+              ],
+              "moves": 22,
+              "stars": [
+                18,
+                20,
+                22
+              ]
+            },
+            "room_3": {
+              "field": [
+                "X A A O X O O O",
+                "C O H O X O O O",
+                "S O X H X O O G",
+                "O X O O X O O O",
+                "C X O O O O O X"
+              ],
+              "moves": 25,
+              "stars": [
+                19,
+                21,
+                25
+              ]
+            }
+          },
+          "stream": {
+            "health": 50,
+            "bubble_damage": 3,
+            "bubble_interval": 0.23,
+            "bubble_speed": 590,
+            "player_speed": 1,
+            "enemy_health": 1.5,
+            "puffer_health": 11,
+            "jelly_health": 6,
+            "swordfish_health": 45,
+            "spine_damage": 3,
+            "jelly_damage_per_second": 2,
+            "swordfish_damage": 18,
+            "debris_damage": 10,
+            "enemy_damage": 1,
+            "enemy_speed": 1.13,
+            "extra_enemies": 1,
+            "wave_interval": 5.65,
+            "max_wave_size": 5,
+            "max_enemies": 16,
+            "stage_time": 1,
+            "score_multiplier": 1.5,
+            "power_bonus": 2,
+            "fresh_water_health": 15,
+            "fresh_water_heal": 25,
+            "blaster_interval": 0.6,
+            "scales_damage": 0.7,
+            "scales_heal": 15,
+            "flipper_speed": 1.2,
+            "flipper_stage_time": 0.8
+          },
+          "airship": {
+            "player_health": 100,
+            "player_damage": 5,
+            "player_interval": 1,
+            "player_shot_speed": 1000,
+            "player_handling": 1,
+            "puffer_health": 40,
+            "jelly_health": 40,
+            "shark_health": 175,
+            "escort_damage": 4,
+            "shark_damage": 9,
+            "escort_interval_min": 1,
+            "escort_interval_max": 1.5,
+            "shark_interval": 2.8,
+            "enemy_shot_speed": 1,
+            "enemy_handling": 1.05
+          },
+          "cave": {
+            "player_health": 100,
+            "swordfish_health": 60,
+            "shark_health": 300,
+            "jelly_health": 25,
+            "jelly_speed": 71,
+            "jelly_damage": 4,
+            "bubble_damage": 10,
+            "spotted_dash_damage": 30,
+            "unseen_dash_damage": 50,
+            "swim_speed": 295,
+            "dash_speed": 1050,
+            "bubble_speed": 680,
+            "bubble_interval": 1,
+            "enemy_damage": 1.1,
+            "enemy_attack_interval": 0.92,
+            "sight_range": 1.06
+          },
+          "octopus": {
+            "player_health": 100,
+            "boss_health": 1000,
+            "bubble_damage": 10,
+            "dash_damage": 35,
+            "weak_spot_multiplier": 2.25,
+            "swim_speed": 275,
+            "dash_speed": 880,
+            "bubble_interval": 0.46,
+            "bubble_speed": 620,
+            "ink_damage": 15,
+            "ink_speed": 430,
+            "ink_burst": 4,
+            "ink_interval": 0.2,
+            "slap_damage": 17,
+            "slap_count": 8,
+            "sneak_min": 5,
+            "sneak_max": 7,
+            "attack_recovery": 1
+          }
+        },
+        "hard": {
+          "label": "Hard",
+          "puzzle": {
+            "room_1": {
+              "field": [
+                "O O O H O X X O",
+                "O X X H O O O X",
+                "S H O H O X O G",
+                "O O O O X O O O",
+                "O O O O X X H O"
+              ],
+              "moves": 23,
+              "stars": [
+                21,
+                22,
+                23
+              ]
+            },
+            "room_2": {
+              "field": [
+                "O C O O C X X O",
+                "O X X O H O O O",
+                "S O O X C X X G",
+                "O X O X O X O O",
+                "O O O O O H O H"
+              ],
+              "moves": 31,
+              "stars": [
+                26,
+                28,
+                31
+              ]
+            },
+            "room_3": {
+              "field": [
+                "O O O H O O O O",
+                "A O X X X X C X",
+                "S O X O O O H G",
+                "O A O O X O H O",
+                "O O A C O O O X"
+              ],
+              "moves": 32,
+              "stars": [
+                27,
+                29,
+                32
+              ]
+            }
+          },
+          "stream": {
+            "health": 50,
+            "bubble_damage": 3,
+            "bubble_interval": 0.23,
+            "bubble_speed": 590,
+            "player_speed": 1,
+            "enemy_health": 2,
+            "puffer_health": 12,
+            "jelly_health": 7,
+            "swordfish_health": 50,
+            "spine_damage": 4,
+            "jelly_damage_per_second": 3,
+            "swordfish_damage": 21,
+            "debris_damage": 12,
+            "enemy_damage": 1,
+            "enemy_speed": 1.26,
+            "extra_enemies": 2,
+            "wave_interval": 5,
+            "max_wave_size": 6,
+            "max_enemies": 18,
+            "stage_time": 1,
+            "score_multiplier": 2,
+            "power_bonus": 2,
+            "fresh_water_health": 15,
+            "fresh_water_heal": 25,
+            "blaster_interval": 0.6,
+            "scales_damage": 0.7,
+            "scales_heal": 15,
+            "flipper_speed": 1.2,
+            "flipper_stage_time": 0.8
+          },
+          "airship": {
+            "player_health": 100,
+            "player_damage": 5,
+            "player_interval": 1,
+            "player_shot_speed": 1000,
+            "player_handling": 1,
+            "puffer_health": 50,
+            "jelly_health": 50,
+            "shark_health": 200,
+            "escort_damage": 5,
+            "shark_damage": 10,
+            "escort_interval_min": 0.85,
+            "escort_interval_max": 1.3,
+            "shark_interval": 2.5,
+            "enemy_shot_speed": 1.05,
+            "enemy_handling": 1.1
+          },
+          "cave": {
+            "player_health": 100,
+            "swordfish_health": 70,
+            "shark_health": 400,
+            "jelly_health": 35,
+            "jelly_speed": 86,
+            "jelly_damage": 6,
+            "bubble_damage": 10,
+            "spotted_dash_damage": 30,
+            "unseen_dash_damage": 50,
+            "swim_speed": 295,
+            "dash_speed": 1050,
+            "bubble_speed": 680,
+            "bubble_interval": 1,
+            "enemy_damage": 1.2,
+            "enemy_attack_interval": 0.8,
+            "sight_range": 1.12
+          },
+          "octopus": {
+            "player_health": 100,
+            "boss_health": 1300,
+            "bubble_damage": 10,
+            "dash_damage": 35,
+            "weak_spot_multiplier": 2.5,
+            "swim_speed": 275,
+            "dash_speed": 880,
+            "bubble_interval": 0.46,
+            "bubble_speed": 620,
+            "ink_damage": 20,
+            "ink_speed": 460,
+            "ink_burst": 5,
+            "ink_interval": 0.18,
+            "slap_damage": 19,
+            "slap_count": 8,
+            "sneak_min": 6,
+            "sneak_max": 9,
+            "attack_recovery": 0.85
+          }
+        }
+      }
+    }
   }
 }</script>
 
@@ -389,6 +827,17 @@
       </span>
       <input type="checkbox" class="switch" id="scroll-lock">
     </label>
+    <div class="setting setting--game" id="game-difficulty-setting" hidden>
+      <span class="setting-text">
+        <span class="setting-name" id="game-difficulty-label">Difficulty</span>
+        <span class="setting-note" id="game-difficulty-note">Change in the starting room or a completed world’s title room.</span>
+      </span>
+      <div id="game-difficulty" role="group" aria-labelledby="game-difficulty-label" aria-describedby="game-difficulty-note">
+        <button type="button" data-difficulty="easy" aria-pressed="true" disabled>Easy</button>
+        <button type="button" data-difficulty="medium" aria-pressed="false" disabled>Medium</button>
+        <button type="button" data-difficulty="hard" aria-pressed="false" disabled>Hard</button>
+      </div>
+    </div>
     <label class="setting setting--range setting--page" for="dive-speed">
       <span class="setting-text">
         <span class="setting-name">Dive speed</span>
@@ -398,8 +847,90 @@
              min="400" max="2400" step="50"
              value="1200">
     </label>
+    <div class="setting setting--page settings-actions">
+      <button type="button" data-settings-dialog="patch-notes-dialog" aria-haspopup="dialog" aria-controls="patch-notes-dialog">Patch notes</button>
+      <button type="button" data-settings-dialog="feedback-dialog" aria-haspopup="dialog" aria-controls="feedback-dialog">Tell me what you think</button>
+    </div>
   </div>
 </div>
+<dialog class="portfolio-dialog" id="patch-notes-dialog" aria-labelledby="patch-notes-title">
+  <header class="portfolio-dialog-head">
+    <h2 id="patch-notes-title">Patch notes</h2>
+    <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close patch notes" autofocus><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
+     aria-hidden="true" focusable="false">  <path d="M6 6l12 12M18 6 6 18"></path></svg></button></form>
+  </header>
+  <div class="portfolio-dialog-content">
+    <article class="patch-note">
+      <time datetime="2026-11-29">29 Nov 2026</time>
+      <h3>2.2 Assassin Update</h3>
+      <p>The Fishy Adventure has received another major update, introducing a new game to the collection! This is the biggest and most exciting update yet, as the new game features new and fun gameplay mechanics, some story telling, some &#34;cinematic&#34; cutscenes, and a new boss fight! Fish takes on the role of a pirate assassin, and must fight an airship battle, navigate through a dangerous cave, and defeat... The Octopus!<br>This update also includes a new difficulty option, allowing players to choose between easy, medium, and hard modes. The new game mode is designed to accomodate players of all skill levels, and provides a more challenging experience for those looking for a greater test of their abilities. Beat the whole game on hard mode for a special reward!</p>
+    </article>
+    <article class="patch-note">
+      <time datetime="2026-11-22">22 Nov 2026</time>
+      <h3>2.1.1 Bug Fixes and Aesthetic Improvements</h3>
+      <p>The Fishy Adventure has received a minor update, addressing some buggy gameplay behaviour and improving some visual assets. Players can now enjoy a smoother and more polished experience while exploring the underwater world of the Fishy Adventure.</p>
+    </article>
+    <article class="patch-note">
+      <time datetime="2026-11-15">15 Nov 2026</time>
+      <h3>2.1 Apocalypse Update</h3>
+      <p>The Fishy Adventure has received a major update, introducing the Apocalypse Express game! This new game is set in a busy underwater current, and features a unique and challenging gameplay experience, with players pushing through a series of levels filled with dangerous enemies and obstacles. The game is designed to be a breeze for a casual experience, and for those looking for a more difficult challenge, there is now a difficulty option available at the start of the game. Dive in and take on the challenge of the Apocalypse Express!</p>
+    </article>
+    <article class="patch-note">
+      <time datetime="2026-11-01">01 Nov 2026</time>
+      <h3>2.0 Introducing the Fishy Adventure</h3>
+      <p>The Fishy Adventure is now available on the portfolio page! This game is a fun and engaging way to explore my work, featuring a unique underwater adventure where players can navigate through various levels and challenges. The game is designed to be both entertaining and informative, providing an interactive experience that complements the portfolio content. Players can play browser games based on the projects I&#39;ve worked on professionally, while learning more about my projects and skills in a playful environment. Currently there is only 1 game available (Push Puzzle) with 3 levels, with possibly more to come in future updates. The game is designed to be easy and enjoyable for all users, regardless of their gaming experience. Dive in and explore the Fishy Adventure!</p>
+    </article>
+    <article class="patch-note">
+      <time datetime="2026-10-18">18 Oct 2026</time>
+      <h3>1.0 Initial release</h3>
+      <p>This is the first release of the Fishy portfolio. It features a comprehensive and interactive showcase of my work, including various projects, both professional and hobbyist, presented in a unique underwater adventure format. Users can explore the page and see all the documented work I&#39;ve done over the years in a single page. As a nice little touch, the user is accompanied by a fishogram friend that follows the mouse and circles around hovered elements, he can also jump out of the water and do flips.</p>
+    </article>
+  </div>
+</dialog>
+
+<dialog class="portfolio-dialog" id="feedback-dialog" aria-labelledby="feedback-title">
+  <header class="portfolio-dialog-head">
+    <h2 id="feedback-title">Tell me what you think</h2>
+    <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close feedback"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
+     aria-hidden="true" focusable="false">  <path d="M6 6l12 12M18 6 6 18"></path></svg></button></form>
+  </header>
+  <form class="portfolio-dialog-content feedback-form" id="feedback-form" action="mailto:luxlupus1997@gmail.com">
+    <label>Name <span>(optional)</span><input name="name" maxlength="100" autocomplete="name" autofocus></label>
+    <label>Subject<input name="subject" maxlength="150" required></label>
+    <label>Your thoughts in more detail <span>(optional)</span><textarea name="details" rows="5" maxlength="1500"></textarea></label>
+    <fieldset class="feedback-rating">
+      <legend>Rating <span>(optional)</span></legend>
+      <div class="feedback-rating-options">
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="1" aria-label="1 out of 5">
+          <span aria-hidden="true">☹️</span>
+        </label>
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="2" aria-label="2 out of 5">
+          <span aria-hidden="true">🙁</span>
+        </label>
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="3" aria-label="3 out of 5">
+          <span aria-hidden="true">😐</span>
+        </label>
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="4" aria-label="4 out of 5">
+          <span aria-hidden="true">🙂</span>
+        </label>
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="5" aria-label="5 out of 5">
+          <span aria-hidden="true">😄</span>
+        </label>
+      </div>
+    </fieldset>
+    <div class="feedback-actions">
+      <button type="submit">Open email draft</button>
+      <p class="portfolio-dialog-note">This opens your email app so you can review and send your feedback.</p>
+    </div>
+  </form>
+</dialog>
 
 <main id="main">
 <section class="band band--title" id="top">
@@ -1694,7 +2225,7 @@
 </div>
 
 <script type="module" src="https://cdn.jsdelivr.net/npm/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>
-<section class="game-layer" id="game-layer" aria-labelledby="game-title" data-game-script="game.js?v=44bb9763e9" hidden>
+<section class="game-layer" id="game-layer" aria-labelledby="game-title" data-game-script="game.js?v=76241ebfe0" hidden>
 
   <div class="game-pages" aria-hidden="true">
     <div class="game-page" data-level="0">
@@ -1707,7 +2238,33 @@
 
   <canvas class="game-canvas" id="game-canvas" aria-hidden="true"></canvas>
 
+  <dialog class="portfolio-dialog" id="game-hook-achievement" aria-labelledby="game-hook-title" aria-describedby="game-hook-description">
+    <div class="portfolio-dialog-head">
+      <h2 id="game-hook-title">Achievement Unlocked!</h2>
+      <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close achievement" autofocus><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
+     aria-hidden="true" focusable="false">  <path d="M6 6l12 12M18 6 6 18"></path></svg></button></form>
+    </div>
+    <div class="portfolio-dialog-content">
+      <h3>Took the Bait and Lived</h3>
+      <p id="game-hook-description">Congratulations! You've beaten the game on the hardest difficulty. You're so cool, you deserve a piercing!</p>
+    </div>
+  </dialog>
+
   <div class="game-hud">
+    <div class="game-plate game-results game-death-results" id="game-death-results" hidden>
+      <h3 class="game-results-title" role="alert"><span class="accent">Fish</span> is dead</h3>
+      <table class="game-results-table">
+        <tbody>
+          <tr><th scope="row">Time played</th><td></td></tr>
+          <tr><th scope="row">Enemies killed</th><td></td></tr>
+          <tr><th scope="row">Damage dealt</th><td></td></tr>
+          <tr><th scope="row">Damage taken</th><td></td></tr>
+          <tr><th scope="row">Playstyle</th><td></td></tr>
+        </tbody>
+      </table>
+      <button type="button" class="game-retry" id="game-death-retry">Retry</button>
+    </div>
     <div class="game-start" id="game-start">
       <div class="game-start-block">
         <h2 class="game-name" id="game-title" tabindex="-1">The Fishy Adventure</h2>
@@ -1719,6 +2276,7 @@
           <div class="game-hints">
             <p class="game-hint">Swim with the mouse, WASD or arrow keys.</p>
             <p class="game-hint">Left click or spacebar to dash or use special ability.</p>
+            <p class="game-hint">Too easy? Change the difficulty in the settings.</p>
             <p class="game-start-hint">Swim into the hole<br>in the coral to start <span class="game-nudge" aria-hidden="true">→</span></p>
           </div>
         </div>
@@ -1761,6 +2319,21 @@
       </div>
       <button type="button" class="game-results-show" id="game-results-show" hidden
               aria-label="Results" title="Results"><i class="game-star is-got"></i></button>
+      <div class="game-plate game-results game-octopus-results" id="game-octopus-results" hidden>
+        <button type="button" class="game-results-hide" aria-label="Collapse"><span aria-hidden="true">↙</span></button>
+        <h3 class="game-results-title">Game complete</h3>
+        <table class="game-results-table">
+          <tbody>
+            <tr><th scope="row">Time played</th><td></td></tr>
+            <tr><th scope="row">Enemies killed</th><td></td></tr>
+            <tr><th scope="row">Damage dealt</th><td></td></tr>
+            <tr><th scope="row">Damage taken</th><td></td></tr>
+            <tr><th scope="row">Playstyle</th><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <button type="button" class="game-results-show game-octopus-results" id="game-octopus-show" hidden
+              aria-label="Results"><i class="game-star is-got"></i></button>
       <div class="game-plate game-results game-stream-results" id="game-stream-results" hidden>
         <button type="button" class="game-results-hide" id="game-stream-hide"
                 aria-label="Collapse" title="Collapse"><span aria-hidden="true">↙</span></button>
@@ -1801,7 +2374,7 @@
   <button type="button" class="game-back" id="game-back">Back to the portfolio</button>
 </section>
 
-<script type="application/json" id="game-data">{"back_kicker": "Back to the start", "done_html": "The way on is open. Right for the next level, down for the details, left to go back", "done_last_html": "The way on leads back to the start. Right to swim home, down for the details, left to go back", "end_kicker": "The end?", "end_title": "More levels coming soon", "levels": [{"hat": "hardhat", "mechanic": "pushpuzzle", "number": 1, "project": "brave-giant", "studio": "Brave Giant", "sublevels": [{"field": ["X X O O O O O O", "X O H H X X O O", "S H O O O O X G", "O O O H O O X X", "X O O O O O O O"], "hint": "Use WASD, arrow keys, or click on a space next to *Fish* to move and push obstacles. Reach the chest in as few moves as you can.", "hint_html": "Use WASD, arrow keys, or click on a space next to \u003cspan class=\"accent\"\u003eFish\u003c/span\u003e to move and push obstacles. Reach the chest in as few moves as you can.", "moves": 15, "stars": [13, 14, 15]}, {"field": ["O H O O O C O O", "O O X X C X X O", "S O C O O O X G", "O O O C O O O X", "O X X O O O O X"], "hint": "A clam can be pushed, but it will break if the space behind it is occupied or blocked.", "hint_html": "A clam can be pushed, but it will break if the space behind it is occupied or blocked.", "moves": 15, "stars": [13, 14, 15]}, {"field": ["O O O O O O O X", "O H O H O O O X", "S O X C O X X G", "O C X A X X O O", "O O X A C O O O"], "hint": "Algae takes two moves to swim into.", "hint_html": "Algae takes two moves to swim into.", "moves": 18, "stars": [16, 17, 18]}], "tint": "#1d7f8c", "title": "Push Puzzle Rescue Adventure"}, {"hat": "conductor", "mechanic": "apoc-express", "number": 2, "project": "llamaware", "studio": "Llamaware", "sublevels": [{"hint": "Dash through a rock to choose difficulty, then swim into a stream.", "hint_html": "Dash through a rock to choose difficulty, then swim into a stream.", "stage_seconds": [30, 40, 50]}], "tint": "#5a6f3a", "title": "Apocalypse Express"}, {"hat": "tricorn", "mechanic": "construction", "number": 3, "project": "ubisoft-belgrade", "studio": "Ubisoft Belgrade", "sublevels": [{"hint_html": "", "note": "New games will come as soon as *Fish* is done with them", "sign": ["Under", "Construction"]}], "tint": "#365f79", "title": "Assassin\u0027s Creed Black Flag Resynced"}], "sub_done_html": "The way on is open. Right for the next room, left to go back", "title": "The Fishy Adventure"}</script>
+<script type="application/json" id="game-data">{"back_kicker": "Back to the start", "done_html": "The way on is open. Right for the next level, down for the details, left to go back", "done_last_html": "The way on leads back to the start. Right to swim home, down for the details, left to go back", "end_kicker": "Game complete", "end_title": "The Fishy Adventure", "levels": [{"hat": "hardhat", "mechanic": "pushpuzzle", "number": 1, "project": "brave-giant", "studio": "Brave Giant", "sublevels": [{"hint": "Use WASD, arrow keys, or click on a space next to *Fish* to move and push obstacles. Reach the chest in as few moves as you can.", "hint_html": "Use WASD, arrow keys, or click on a space next to \u003cspan class=\"accent\"\u003eFish\u003c/span\u003e to move and push obstacles. Reach the chest in as few moves as you can.", "puzzle": "room_1"}, {"hint": "A clam can be pushed, but it will break if the space behind it is occupied or blocked.", "hint_html": "A clam can be pushed, but it will break if the space behind it is occupied or blocked.", "puzzle": "room_2"}, {"hint": "Algae takes two moves to swim into.", "hint_html": "Algae takes two moves to swim into.", "puzzle": "room_3"}], "tint": "#1d7f8c", "title": "Push Puzzle Rescue Adventure"}, {"hat": "conductor", "mechanic": "apoc-express", "number": 2, "project": "llamaware", "studio": "Llamaware", "sublevels": [{"hint": "Swim into Reach the Sea or Infinite Stream.", "hint_html": "Swim into Reach the Sea or Infinite Stream.", "stage_seconds": [30, 40, 50]}], "tint": "#5a6f3a", "title": "Apocalypse Express"}, {"hat": "tricorn", "mechanic": "airship", "number": 3, "project": "ubisoft-belgrade", "studio": "Ubisoft Belgrade", "sublevels": [{"hint": "Press W or \u2191 to ascend.\nPress A, D or \u2190, \u2192 to steer.\nAim with the mouse and left click to shoot.", "hint_html": "Press W or \u2191 to ascend.\u003cbr\u003ePress A, D or \u2190, \u2192 to steer.\u003cbr\u003eAim with the mouse and left click to shoot."}, {"hint": "Swim with WASD or the arrow keys.\nPress Space to dash through enemies. Dash from cover to deal more damage.\nAim and hold the left mouse button to shoot bubbles.\nHide in kelp and break lamps for cover.", "hint_html": "Swim with WASD or the arrow keys.\u003cbr\u003ePress Space to dash through enemies. Dash from cover to deal more damage.\u003cbr\u003eAim and hold the left mouse button to shoot bubbles.\u003cbr\u003eHide in kelp and break lamps for cover.", "mechanic": "shark-cave"}, {"hint": "Swim with WASD or the arrow keys.\nPress Space to dash.\nAim and hold the left mouse button to shoot bubbles at the tentacle\u2019s glowing weak spots.", "hint_html": "Swim with WASD or the arrow keys.\u003cbr\u003ePress Space to dash.\u003cbr\u003eAim and hold the left mouse button to shoot bubbles at the tentacle\u2019s glowing weak spots.", "mechanic": "octopus"}, {"hint_html": "", "mechanic": "octopus-finale"}], "tint": "#365f79", "title": "Assassin\u0027s Creed Black Flag Resynced"}], "sub_done_html": "The way on is open. Right for the next room, left to go back", "test_build": false, "title": "The Fishy Adventure"}</script>
 
 <div class="sweep" id="sweep" aria-hidden="true"></div>
 

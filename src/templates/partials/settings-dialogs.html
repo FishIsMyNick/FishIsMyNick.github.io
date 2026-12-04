@@ -1,0 +1,46 @@
+{% from "partials/icons.html" import icon %}
+<dialog class="portfolio-dialog" id="patch-notes-dialog" aria-labelledby="patch-notes-title">
+  <header class="portfolio-dialog-head">
+    <h2 id="patch-notes-title">Patch notes</h2>
+    <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close patch notes" autofocus>{{ icon('close') }}</button></form>
+  </header>
+  <div class="portfolio-dialog-content">
+    {% for note in patch_notes %}
+    <article class="patch-note">
+      <time datetime="{{ note.date.isoformat() }}">{{ note.date.strftime('%d %b %Y') }}</time>
+      <h3>{{ note.title }}</h3>
+      <p>{{ note.description }}</p>
+    </article>
+    {% else %}
+    <p class="portfolio-dialog-note">No patch notes yet.</p>
+    {% endfor %}
+  </div>
+</dialog>
+
+{% set feedback_email = site.contact | selectattr('icon', 'equalto', 'mail') | first %}
+<dialog class="portfolio-dialog" id="feedback-dialog" aria-labelledby="feedback-title">
+  <header class="portfolio-dialog-head">
+    <h2 id="feedback-title">Tell me what you think</h2>
+    <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close feedback">{{ icon('close') }}</button></form>
+  </header>
+  <form class="portfolio-dialog-content feedback-form" id="feedback-form" action="{{ feedback_email.href }}">
+    <label>Name <span>(optional)</span><input name="name" maxlength="100" autocomplete="name" autofocus></label>
+    <label>Subject<input name="subject" maxlength="150" required></label>
+    <label>Your thoughts in more detail <span>(optional)</span><textarea name="details" rows="5" maxlength="1500"></textarea></label>
+    <fieldset class="feedback-rating">
+      <legend>Rating <span>(optional)</span></legend>
+      <div class="feedback-rating-options">
+        {% for face in ['☹️', '🙁', '😐', '🙂', '😄'] %}
+        <label class="feedback-face">
+          <input type="radio" name="rating" value="{{ loop.index }}" aria-label="{{ loop.index }} out of 5">
+          <span aria-hidden="true">{{ face }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="feedback-actions">
+      <button type="submit">Open email draft</button>
+      <p class="portfolio-dialog-note">This opens your email app so you can review and send your feedback.</p>
+    </div>
+  </form>
+</dialog>

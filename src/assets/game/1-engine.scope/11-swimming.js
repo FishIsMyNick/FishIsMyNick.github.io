@@ -1,6 +1,15 @@
   // ------------------------------------------------------------- swimming --
 
   function swim(dt) {
+    if (!fish.dash && fish.bounceUntil > clock) {
+      const drag = Math.exp(-5 * dt);
+      fish.vx *= drag;
+      fish.vy *= drag;
+      fish.x += fish.vx * dt;
+      fish.y += fish.vy * dt;
+      if (Math.abs(fish.vx) > 30) fish.facing = Math.sign(fish.vx);
+      return;
+    }
     if (scene === 'room') { swimRoom(dt); return; }
     const max = num('swim_speed', 520);
     if (fish.cool > 0) fish.cool -= dt;

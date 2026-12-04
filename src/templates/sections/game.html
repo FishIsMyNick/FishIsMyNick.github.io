@@ -30,7 +30,31 @@
 
   <canvas class="game-canvas" id="game-canvas" aria-hidden="true"></canvas>
 
+  <dialog class="portfolio-dialog" id="game-hook-achievement" aria-labelledby="game-hook-title" aria-describedby="game-hook-description">
+    <div class="portfolio-dialog-head">
+      <h2 id="game-hook-title">Achievement Unlocked!</h2>
+      <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close achievement" autofocus>{{ icon('close') }}</button></form>
+    </div>
+    <div class="portfolio-dialog-content">
+      <h3>Took the Bait and Lived</h3>
+      <p id="game-hook-description">Congratulations! You've beaten the game on the hardest difficulty. You're so cool, you deserve a piercing!</p>
+    </div>
+  </dialog>
+
   <div class="game-hud">
+    <div class="game-plate game-results game-death-results" id="game-death-results" hidden>
+      <h3 class="game-results-title" role="alert"><span class="accent">Fish</span> is dead</h3>
+      <table class="game-results-table">
+        <tbody>
+          <tr><th scope="row">Time played</th><td></td></tr>
+          <tr><th scope="row">Enemies killed</th><td></td></tr>
+          <tr><th scope="row">Damage dealt</th><td></td></tr>
+          <tr><th scope="row">Damage taken</th><td></td></tr>
+          <tr><th scope="row">Playstyle</th><td></td></tr>
+        </tbody>
+      </table>
+      <button type="button" class="game-retry" id="game-death-retry">{{ site.game.retry }}</button>
+    </div>
     <div class="game-start" id="game-start">
       <div class="game-start-block">
         <h2 class="game-name" id="game-title" tabindex="-1">{{ site.game.title }}</h2>
@@ -88,6 +112,21 @@
       </div>
       <button type="button" class="game-results-show" id="game-results-show" hidden
               aria-label="{{ site.game.results }}" title="{{ site.game.results }}"><i class="game-star is-got"></i></button>
+      <div class="game-plate game-results game-octopus-results" id="game-octopus-results" hidden>
+        <button type="button" class="game-results-hide" aria-label="{{ site.game.results_hide }}"><span aria-hidden="true">↙</span></button>
+        <h3 class="game-results-title">Game complete</h3>
+        <table class="game-results-table">
+          <tbody>
+            <tr><th scope="row">Time played</th><td></td></tr>
+            <tr><th scope="row">Enemies killed</th><td></td></tr>
+            <tr><th scope="row">Damage dealt</th><td></td></tr>
+            <tr><th scope="row">Damage taken</th><td></td></tr>
+            <tr><th scope="row">Playstyle</th><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <button type="button" class="game-results-show game-octopus-results" id="game-octopus-show" hidden
+              aria-label="{{ site.game.results }}"><i class="game-star is-got"></i></button>
       <div class="game-plate game-results game-stream-results" id="game-stream-results" hidden>
         <button type="button" class="game-results-hide" id="game-stream-hide"
                 aria-label="{{ site.game.results_hide }}" title="{{ site.game.results_hide }}"><span aria-hidden="true">↙</span></button>
@@ -121,7 +160,7 @@
   <div class="game-room-bar" id="game-room-bar" aria-hidden="true" hidden></div>
   <button type="button" class="game-room-up" id="game-room-up" hidden><span aria-hidden="true">↑</span> {{ site.game.room_up }}</button>
 
-  {% if test_build is defined %}
+  {% if test_review_rooms | default(false) %}
   {% include "sections/game-review.html" %}
   {% endif %}
 
@@ -152,6 +191,7 @@
 {% endfor %}
 <script type="application/json" id="game-data">{{ {
   'levels': levels,
+  'test_build': test_build is defined,
   'done_html': site.game.done | marks,
   'done_last_html': site.game.done_last | marks,
   'sub_done_html': site.game.sub_done | marks,

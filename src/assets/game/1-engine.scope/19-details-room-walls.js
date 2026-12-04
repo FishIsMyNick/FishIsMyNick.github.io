@@ -29,6 +29,7 @@
 
   function roomFrame(i) {
     const bar = barPlace();
+    mouthLight(view.w / 2, 0, borderTop() + holeW() * 0.8);
     stampBaked(bakeRoom(i, !!bar));
     const dark = clamp(roomDepth() - 0.4, 0, 1) * 0.55;
     if (dark > 0) {

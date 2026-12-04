@@ -17,13 +17,9 @@
     const greenFlash = run => { run.equipFlashUntil = game.clock + 0.45; };
     const debrisWidth = 74;
     const maxStroke = Aquarium.strokeRate(Infinity) * 1.1;
-    const difficulty = ['Easy', 'Medium', 'Hard'];
     const modes = ['Reach the Sea', 'Infinite Stream'];
-    const enemies = [
-      { hp: 10, radius: 17 * pufferScale },
-      { hp: 5, radius: 18 },
-      { hp: 40, radius: 25 }
-    ];
+    const enemyRadii = [17 * pufferScale, 18, 25];
+    const enemyHealth = tuning => [tuning.puffer_health, tuning.jelly_health, tuning.swordfish_health];
     const upgradeIcons = {
       power: new Path2D('M 5 0 A 5 5 0 1 1 -5 0 A 5 5 0 1 1 5 0 Z'),
       water: new Path2D('M -2 -7 H 2 V -2 H 7 V 2 H 2 V 7 H -2 V 2 H -7 V -2 H -2 Z'),
@@ -31,25 +27,33 @@
       scales: new Path2D('M 0 -8 L 7 -4 V 4 L 0 8 L -7 4 V -4 Z'),
       flipper: new Path2D('M -8 -6 H -4 L 1 0 L -4 6 H -8 L -3 0 Z M -1 -6 H 3 L 8 0 L 3 6 H -1 L 4 0 Z')
     };
-    const upgrades = [
-      { name: 'Power Bubbles', icon: 'power', note: '+2 bubble damage', apply: r => { r.power += 2; r.powerBubbles = true; } },
-      { name: 'Fresh Water', icon: 'water', note: '+15 max HP and heal 25', apply: r => {
+    const percent = value => Math.round(value * 100) + '%';
+    const upgradesFor = tuning => [
+      { name: 'Power Bubbles', icon: 'power', note: `+${tuning.power_bonus} bubble damage`, apply: r => {
+        r.power += tuning.power_bonus;
+        r.powerBubbles = true;
+      } },
+      { name: 'Fresh Water', icon: 'water', note: `+${tuning.fresh_water_health} max HP and heal ${tuning.fresh_water_heal} HP`, apply: r => {
         r.freshWater = true;
         greenFlash(r);
-        r.maxHp += 15;
-        r.hp = Math.min(r.maxHp, r.hp + 25);
+        r.maxHp += tuning.fresh_water_health;
+        r.hp = Math.min(r.maxHp, r.hp + tuning.fresh_water_heal);
       } },
-      { name: 'Boiling Blaster', icon: 'bubbles', note: '40% faster shots', apply: r => { r.interval *= 0.6; r.boilingBlaster = true; } },
-      { name: 'Reinforced Scales', icon: 'scales', note: '30% less damage and heal 15', apply: r => {
+      { name: 'Boiling Blaster', icon: 'bubbles', note: `${percent(1 - tuning.blaster_interval)} increased rate of fire`, apply: r => {
+        r.interval *= tuning.blaster_interval;
+        r.boilingBlaster = true;
+      } },
+      { name: 'Reinforced Scales', icon: 'scales', note: `Take ${percent(1 - tuning.scales_damage)} less damage and heal ${tuning.scales_heal} HP`, apply: r => {
         r.reinforcedScales = true;
         greenFlash(r);
-        r.armor *= 0.7;
-        r.hp = Math.min(r.maxHp, r.hp + 15);
+        r.armor *= tuning.scales_damage;
+        r.hp = Math.min(r.maxHp, r.hp + tuning.scales_heal);
       } },
-      { name: 'Hyper Flipper', icon: 'flipper', note: '+20% swim and current speed', apply: r => { r.hyperFlipper = true; } }
+      { name: 'Hyper Flipper', icon: 'flipper', note: `+${percent(tuning.flipper_speed - 1)} swim speed`,
+        apply: r => { r.hyperFlipper = true; } }
     ];
 
-    function upgradeOffers() {
+    function upgradeOffers(upgrades) {
       const shuffled = [...upgrades];
       for (let i = shuffled.length - 1; i > 0; i--) {
         const j = Math.floor(rand(0, i + 1));
@@ -58,8 +62,8 @@
       return [shuffled.slice(0, 2), shuffled.slice(2, 4)];
     }
 
-    const currentSpeed = run => run.hyperFlipper ? 1.2 : 1;
-    const stageDuration = run => run.durations[run.stage] * (run.hyperFlipper ? 0.8 : 1);
+    const currentSpeed = run => run.hyperFlipper ? run.tuning.flipper_speed : 1;
+    const stageDuration = run => run.durations[run.stage] * run.tuning.stage_time * (run.hyperFlipper ? run.tuning.flipper_stage_time : 1);
 
     const resultsFor = room => room.review ? room : game.kept;
 
@@ -67,11 +71,13 @@
       const results = resultsFor(room);
       delete results.apocSummary;
       delete results.apocCollapsed;
+      const tuning = room.balance.stream;
+      const upgrades = upgradesFor(tuning);
       room.stream = {
         phase: room.review && !room.reviewScenario ? 'workshop' : 'choice',
-        difficulty: 0, mode: 0, stage: 0, durations: sub.stage_seconds,
-        elapsed: 0, kills: 0, damage: 0, done: 0, hp: 50, maxHp: 50, power: 3,
-        interval: 0.23, armor: 1, counter: 0, offers: upgradeOffers(), invulnerable: !!room.reviewInvulnerable
+        tuning, mode: 0, stage: 0, durations: sub.stage_seconds,
+        elapsed: 0, kills: 0, damage: 0, done: 0, hp: tuning.health, maxHp: tuning.health, power: tuning.bubble_damage,
+        interval: tuning.bubble_interval, armor: 1, counter: 0, upgrades, offers: upgradeOffers(upgrades), invulnerable: !!room.reviewInvulnerable
       };
       if (room.stream.phase === 'workshop') room.stream.equipped = new Set();
       if (room.reviewScenario > 0 && room.reviewScenario < sub.stage_seconds.length * 2) {
@@ -79,7 +85,6 @@
         const choice = room.reviewScenario - 1;
         const upgrade = choice >= run.durations.length;
         run.stage = upgrade ? choice - run.durations.length : choice;
-        run.difficulty = 2;
         startStream(run);
         if (upgrade) run.phase = 'upgrade';
       }
@@ -88,10 +93,10 @@
     // The panels are triggers, so swimming through one never stops Fish.
     function panels(run) {
       const { w, h } = game.view;
-      const choice = run.phase === 'choice';
-      if (!choice && run.phase !== 'upgrade' && run.phase !== 'ready' && run.phase !== 'workshop') return [];
-      const size = Math.round(choice ? Math.min(w * 0.28, h * 0.18) : Math.min(w * 0.36, h * 0.36, 310));
+      if (run.phase !== 'upgrade' && run.phase !== 'ready' && run.phase !== 'workshop') return [];
+      const size = Math.round(Math.min(w * 0.36, h * 0.36, 310));
       if (run.phase === 'workshop') {
+        const upgrades = run.upgrades;
         const available = w - game.border() * 2;
         const columns = available >= size * 5 + 32 ? 5 : available >= size * 3 + 20 ? 3 : 2;
         const rows = Math.ceil(upgrades.length / columns);
@@ -107,22 +112,19 @@
           };
         });
       }
-      const options = choice ? difficulty.map(name => ({ name })) : run.offers[run.stage] || [];
+      const options = run.offers[run.stage] || [];
       return options.map((option, i) => ({
         ...option, i, w: size, h: size,
-        x: w * (choice ? 0.42 : 0.27 + i * 0.46),
-        y: h * (choice ? 0.32 + i * 0.245 : 0.63),
-        roughness: choice ? [2, 9, 19][i] : 9,
-        selected: (choice ? run.difficulty : run.selected) === i
+        x: w * (0.27 + i * 0.46),
+        y: h * 0.63,
+        roughness: 9,
+        selected: run.selected === i
       }));
     }
 
     function select(room, panel) {
       const run = room.stream;
-      if (run.phase === 'choice') {
-        if (run.difficulty === panel.i) return;
-        run.difficulty = panel.i;
-      } else if (run.phase === 'workshop') {
+      if (run.phase === 'workshop') {
         if (run.equipped.has(panel.i)) return;
         panel.apply(run);
         run.equipped.add(panel.i);
@@ -140,6 +142,7 @@
     const finalStage = run => run.stage + 1 === run.durations.length;
 
     const choiceGap = () => Math.min(game.gapH(), game.view.h * 0.24);
+    const choiceLabelWidth = w => Math.min(w * 0.62, 320);
 
     function openings(run) {
       const { h } = game.view;
@@ -168,22 +171,38 @@
       return spans;
     }
 
+    function choiceOutlines(room) {
+      const { w, h } = game.view;
+      const b = game.border(), top = game.borderTop(), gap = game.gapH() / 2;
+      const [upper, middle, lower] = wallSpans(room);
+      const walls = [
+        [[-90, -90], [w + 90, -90], [w + 90, upper.b], [w - b, upper.b],
+          [w - b, top], [b, top], [b, h / 2 - gap], [-90, h / 2 - gap]],
+        [[w - b, middle.t], [w + 90, middle.t], [w + 90, middle.b], [w - b, middle.b]],
+        [[-90, h / 2 + gap], [b, h / 2 + gap], [b, h - b], [w - b, h - b],
+          [w - b, lower.t], [w + 90, lower.t], [w + 90, h + 90], [-90, h + 90]]
+      ];
+      return walls.map(pts => ({
+        pts,
+        rough: pts.map(([x, y], i) => {
+          const [nx, ny] = pts[(i + 1) % pts.length];
+          return !(x === nx && (x < 0 || x > w)) && !(y === ny && (y < 0 || y > h));
+        })
+      }));
+    }
+
     function rock(room) {
       const phase = room.stream?.phase;
       if (!phase || room.won || phase === 'workshop') return null;
-      const showWall = ['choice', 'upgrade', 'ready', 'escape', 'ending'].includes(phase);
+      const showWall = ['upgrade', 'ready', 'escape', 'ending'].includes(phase);
       const open = room.gone.right || (phase === 'ending' && finalStage(room.stream));
-      const { h } = game.view;
-      const gap = game.gapH() / 2;
+      if (phase === 'choice') return { key: 'apoc-wall:choice', outlines: () => choiceOutlines(room) };
       return {
-        key: 'apoc-wall:' + (phase === 'choice' ? 'choice' : showWall ? (open ? 'exit' : 'solid') : 'open'),
+        key: 'apoc-wall:' + (showWall ? (open ? 'exit' : 'solid') : 'open'),
         outlines: () => {
           if (!showWall) return [];
+          const { h } = game.view;
           const spans = wallSpans(room);
-          if (phase === 'choice') {
-            spans.push({ l: -90, r: game.border(), t: -90, b: h / 2 - gap },
-              { l: -90, r: game.border(), t: h / 2 + gap, b: h + 90 });
-          }
           return spans.map(({ l, t, r, b }) => ({
             pts: [[l, t], [r, t], [r, b], [l, b]], rough: [t >= 0, l < 0, b <= h, l >= 0]
           }));
@@ -206,7 +225,8 @@
         stream(room.stream);
         return;
       }
-      if (room.stream?.phase !== 'choice') return;
+      const phase = room.stream?.phase;
+      if (phase !== 'choice' && !(phase === 'escape' && room.opened.right)) return;
       for (const hole of openings(room.stream)) {
         game.mouthLight(game.view.w, hole.y, hole.width * 1.55);
       }
@@ -220,7 +240,7 @@
 
     function aimExit(room, x, y) {
       const { w } = game.view;
-      if (x < w - game.border() - Math.min(w * 0.32, 180) - 8) return null;
+      if (x < w - game.border() - choiceLabelWidth(w) - 8) return null;
       const hole = exitHole(room, y);
       return hole && [w + game.fullLen(), hole.y];
     }
@@ -282,24 +302,27 @@
 
     function damage(run, amount, grace = 0.5) {
       if (run.invulnerable || (grace && run.immunity > 0)) return false;
-      const hit = Math.min(run.hp, amount * run.armor);
+      const hit = Math.min(run.hp, amount * run.armor * run.tuning.enemy_damage);
       run.hp -= hit;
       run.damage += hit;
+      if (hit > 0 && run.elapsed >= (run.nextImpactSound ?? 0)) {
+        game.sound()?.thump?.(0.85);
+        run.nextImpactSound = run.elapsed + 0.24;
+      }
       run.immunity = Math.max(run.immunity, grace);
       run.hitFlash = Math.max(run.hitFlash || 0, 0.12);
       return true;
     }
 
-    const difficultyMultiplier = index => 1 + index * 0.5;
-
     function wave(run) {
       const { scale, left } = arena();
       const right = (game.view.w - left) / scale;
       const tier = run.practice ? 2 : run.mode ? Math.min(2, Math.floor(run.elapsed / 24)) : run.stage;
-      const count = Math.min(5, 1 + tier + run.difficulty + (run.mode ? Math.floor(run.elapsed / 80) : 0));
-      for (let i = 0; i < count && run.enemies.length < 16; i++) {
+      const health = enemyHealth(run.tuning);
+      const count = Math.min(run.tuning.max_wave_size, 1 + tier + run.tuning.extra_enemies + (run.mode ? Math.floor(run.elapsed / 80) : 0));
+      for (let i = 0; i < count && run.enemies.length < run.tuning.max_enemies; i++) {
         const type = (run.wave + i) % (tier + 1);
-        const maxHp = enemies[type].hp * difficultyMultiplier(run.difficulty);
+        const maxHp = health[type] * run.tuning.enemy_health;
         run.enemies.push({
           type, x: right + 125 + i * 54, entering: true, y: rand(120, 480), hp: maxHp, maxHp,
           age: 0, angle: Math.PI, seed: rand(0, Math.PI * 2), attack: rand(2.1, 3.2), charge: 0, hit: false
@@ -307,7 +330,7 @@
       }
       run.wave++;
       const pressure = run.mode ? Math.min(2.5, run.elapsed / 38) : run.stage * 0.65;
-      run.waveAt += Math.max(2.2, 6.3 - pressure - run.difficulty * 0.65);
+      run.waveAt += Math.max(2.2, run.tuning.wave_interval - pressure);
     }
 
     function moveEnemy(run, e, dt) {
@@ -319,7 +342,7 @@
       }
       const dx = run.x - e.x, dy = run.y - e.y;
       const range = Math.hypot(dx, dy) || 1;
-      const speed = 1 + run.difficulty * 0.13 + (run.mode ? Math.min(0.65, run.elapsed / 200) : 0);
+      const speed = run.tuning.enemy_speed + (run.mode ? Math.min(0.65, run.elapsed / 200) : 0);
       if (e.entering) {
         const entrySpeed = e.type === 2 ? 205 : 160;
         e.x = Math.max(850, e.x - entrySpeed * speed * dt);
@@ -330,14 +353,14 @@
       if (e.type === 1) {
         e.x += dx / range * 48 * speed * dt;
         e.y += (dy / range * 48 * speed + Math.sin(e.age * 4) * 11) * dt;
-        if (range < 37) damage(run, dt, 0);
+        if (range < 37) damage(run, dt * run.tuning.jelly_damage_per_second, 0);
         return;
       }
       if (e.type === 2 && e.charge > 0) {
         e.charge -= dt;
         e.x += e.vx * dt;
         e.y += e.vy * dt;
-        if (range < 38 && !e.hit) e.hit = damage(run, 15);
+        if (range < 38 && !e.hit) e.hit = damage(run, run.tuning.swordfish_damage);
         if (e.charge <= 0) e.returning = true;
         return;
       }
@@ -378,7 +401,7 @@
           e.y = clamp(e.y - dy / range * repel, 55, 545);
         }
         if (e.age < e.attack || e.x > 830) return;
-        const count = 8 + run.difficulty * 2;
+        const count = 8 + run.tuning.extra_enemies * 2;
         const aim = Math.atan2(dy, dx);
         for (let i = 0; i < count; i++) {
           const angle = aim + i * Math.PI * 2 / count;
@@ -393,7 +416,7 @@
         shot.x += shot.vx * dt;
         shot.y += shot.vy * dt;
         const target = run.enemies.find(e => e.hp > 0 &&
-          Math.hypot(e.x - shot.x, e.y - shot.y) < enemies[e.type].radius + 9);
+          Math.hypot(e.x - shot.x, e.y - shot.y) < enemyRadii[e.type] + 9);
         if (!target) continue;
         const dealt = Math.min(target.hp, run.power);
         target.hp -= dealt;
@@ -407,7 +430,7 @@
         spine.x += spine.vx * dt;
         spine.y += spine.vy * dt;
         if (Math.hypot(spine.x - run.x, spine.y - run.y) < 23) {
-          damage(run, 3);
+          damage(run, run.tuning.spine_damage);
           spine.spent = true;
         }
       }
@@ -430,7 +453,7 @@
         run.sharkSurge = Math.max(0, Math.min(157 - run.shark, run.sharkSurge + 33));
         run.retreat = 1;
         run.flip = 0.65;
-        damage(run, 8);
+        damage(run, run.tuning.debris_damage);
       }
       const { left, scale } = arena();
       const rightEdge = left + (debris.x + debrisWidth / 2 + game.platePad) * scale;
@@ -447,13 +470,13 @@
       run.immunity = Math.max(0, run.immunity - dt);
       run.hitFlash = Math.max(0, (run.hitFlash || 0) - dt);
       const offset = run.y - 300;
-      run.y = clamp(run.y + (dy * 270 - offset * 1.15) * dt, 87, 511);
+      run.y = clamp(run.y + (dy * 270 * run.tuning.player_speed - offset * 1.15) * dt, 87, 511);
       const outside = Math.pow(clamp(Math.abs(run.y - 300) / 210, 0, 1), 1.6);
       const currentCenter = lerp(streamCenter, 72, outside);
       const stroke = lerp(maxStroke, maxStroke * 0.45, Math.max(outside, dx < 0 ? 0.8 : 0));
       run.stroke = lerp(run.stroke, stroke, 1 - Math.exp(-8 * dt));
       if (dx < 0) {
-        run.x = Math.max(128, run.x + (dx * 195 - outside * 90) * dt);
+        run.x = Math.max(128, run.x + (dx * 195 * run.tuning.player_speed - outside * 90) * dt);
         run.shark = Math.min(157, run.shark + 27 * dt);
         run.retreat = 3;
       } else {
@@ -494,7 +517,7 @@
     function complete(room, title) {
       const run = room.stream;
       resultsFor(room).apocSummary = {
-        title, difficulty: run.difficulty, elapsed: run.elapsed,
+        title, multiplier: run.tuning.score_multiplier, elapsed: run.elapsed,
         kills: run.kills, damage: run.damage, done: run.done
       };
       run.phase = 'complete';
@@ -583,7 +606,7 @@
       if (run.phase !== 'stream' || run.elapsed < run.shotAt) return;
       const fish = game.fish;
       const angle = Math.atan2(y - fish.y, x - fish.x);
-      run.shots.push({ x: run.x, y: run.y, vx: Math.cos(angle) * 590, vy: Math.sin(angle) * 590 });
+      run.shots.push({ x: run.x, y: run.y, vx: Math.cos(angle) * run.tuning.bubble_speed, vy: Math.sin(angle) * run.tuning.bubble_speed });
       run.shotAt = run.elapsed + run.interval;
       shotSound(run);
     }
@@ -602,6 +625,44 @@
       game.ctx.drawImage(game.plate(w, h, seed, roughness), x - w / 2 - pad, y - h / 2 - pad, w + pad * 2, h + pad * 2);
     }
 
+    const panelNotes = new Map();
+    function drawPanelNote(p) {
+      const ctx = game.ctx;
+      const width = p.w * 0.78;
+      const height = p.h * 0.28;
+      const key = `${width}:${height}:${p.note}`;
+      let layout = panelNotes.get(key);
+      if (!layout) {
+        let size = clamp(p.h * 0.075, 10, 18);
+        const words = p.note.split(' ');
+        let lines;
+        for (;;) {
+          ctx.font = `700 ${size}px Archivo, sans-serif`;
+          lines = [];
+          let line = words[0];
+          for (const word of words.slice(1)) {
+            const next = line + ' ' + word;
+            if (ctx.measureText(next).width <= width) line = next;
+            else {
+              lines.push(line);
+              line = word;
+            }
+          }
+          lines.push(line);
+          if (lines.length * size * 1.12 <= height || size <= 8) break;
+          size = Math.max(8, size - 1);
+        }
+        if (panelNotes.size >= 64) panelNotes.clear();
+        layout = { lines, size };
+        panelNotes.set(key, layout);
+      }
+      const step = Math.min(layout.size * 1.12, height / layout.lines.length);
+      layout.lines.forEach((line, i) => {
+        const y = p.y + p.h * 0.31 + (i - (layout.lines.length - 1) / 2) * step;
+        label(line, p.x, y, layout.size, '#d1e8e1', width);
+      });
+    }
+
     function panel(p, seed) {
       const ctx = game.ctx;
       ctx.save();
@@ -616,10 +677,6 @@
       stone(p.x, p.y, p.w, p.h, seed, p.roughness);
       ctx.restore();
       const color = p.selected ? '#ffbc74' : '#fff4dd';
-      if (!p.icon) {
-        label(p.name, p.x, p.y, clamp(p.h * 0.24, 16, 32), color, p.w - 14);
-        return;
-      }
       label(p.name, p.x, p.y - p.h * 0.3, clamp(p.h * 0.11, 15, 29), color, p.w - 20);
       oval(p.x, p.y, p.w * 0.17, p.w * 0.17, '#203f46');
       ctx.save();
@@ -628,7 +685,7 @@
       ctx.fillStyle = '#a9e8de';
       ctx.fill(upgradeIcons[p.icon]);
       ctx.restore();
-      label(p.note, p.x, p.y + p.h * 0.30, clamp(p.h * 0.09, 12, 19), '#d1e8e1', p.w - 20);
+      drawPanelNote(p);
     }
 
     function crumble(p, seed, age) {
@@ -704,7 +761,7 @@
       return shade;
     }
 
-    function angryEye(x, y, facing) {
+    function angryEye(x, y, facing, sad = false) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(x, y);
@@ -713,22 +770,38 @@
       glow.addColorStop(0, '#ff635d60');
       glow.addColorStop(1, '#ff635d00');
       oval(0, 0, 8, 8, glow);
-      curvedShape('M -4.8 -3.2 Q -0.5 -2.6 4.8 0.5 Q 1 3.8 -2.6 2.2 Q -5 1 -4.8 -3.2 Z', '#ff8277');
+      curvedShape(sad
+        ? 'M -5 0.5 Q -0.5 -2.6 4.8 -3.1 Q 4.5 0.5 2 2.2 Q -1.6 3.2 -5 0.5 Z'
+        : 'M -4.8 -3.2 Q -0.5 -2.6 4.8 0.5 Q 1 3.8 -2.6 2.2 Q -5 1 -4.8 -3.2 Z', '#ff8277');
       ctx.restore();
     }
 
-    function shark(x, y, scale, phase, angle = 0, gape = 0.2) {
+    const fallenEye = new Path2D('M -5 -5 L 0 -1.8 L 5 -5 L 1.8 0 L 5 5 L 0 1.8 L -5 5 L -1.8 0 Z');
+
+    function paintFallenEye(ctx, x, y, scale, color) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = color;
+      ctx.fill(fallenEye);
+      ctx.restore();
+    }
+
+    function shark(x, y, scale, phase, angle = 0, gape = 0.2, bend = 0, bank = 0, tailStretch = 1, dead = false) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(angle);
       ctx.translate(52 * scale, 3 * scale);
-      ctx.scale(scale * 2, scale * 2);
+      ctx.scale(scale * 2, scale * 2 * (1 - Math.abs(bank) * 0.45));
       ctx.transform(1, Math.sin(phase - 0.6) * 0.058, 0, 1, 0, 0);
       ctx.translate(-52, -3);
 
-      const tail = Math.sin(phase) * 8;
-      curvedShape('M -30 -6 Q -21 -19 -18 -32 Q -7 -30 1 -10 Z', '#345965');
+      const tail = Math.sin(phase) * 8 + bend * 22;
+      const shoulder = bend * 6;
+      const tailX = x => -47 + (x + 47) * tailStretch;
+      curvedShape(`M -30 ${-6 + shoulder} Q -21 ${-19 + shoulder}
+        -18 ${-32 + shoulder} Q -7 -30 1 -10 Z`, '#345965');
       const opening = clamp(gape, 0, 1);
       const jaw = 8 + opening * 10;
       const hinge = [27, 8];
@@ -756,33 +829,46 @@
       ctx.clip(mouth);
       curvedShape(`M ${upper.end} Q ${upper.handle} ${hinge} Q ${lower.handle} ${lower.end}
         Q ${recess} ${upper.end} Z`, '#172d34');
-      ctx.restore();
 
-      const lipAt = t => lipSection(upperControl, snout, 1 - t).end;
-      const toothSize = lerp(0.45, 1, opening);
-      for (const [t, width, height] of [[0.2, 0.08, 3.4], [0.42, 0.1, 3.8], [0.66, 0.09, 3]]) {
-        const [leftX, leftY] = lipAt(t + width * toothSize);
-        const [rightX, rightY] = lipAt(t - width * toothSize);
-        const [tipX, tipY] = lipAt(t - width * toothSize * 0.32);
-        path([[leftX, leftY - 0.85], [rightX, rightY - 0.85],
-          [tipX, tipY + height * toothSize]], '#fff2cf');
+      function teeth(control, tip, positions, size, direction) {
+        const lipAt = t => lipSection(control, tip, 1 - t).end;
+        for (const [t, width, height] of positions) {
+          const [leftX, leftY] = lipAt(t + width);
+          const [rightX, rightY] = lipAt(t - width);
+          const [tipX, tipY] = lipAt(t - width * 0.32);
+          path([[leftX, leftY - direction * 0.85], [rightX, rightY - direction * 0.85],
+            [tipX, tipY + direction * height * size]], '#fff2cf');
+        }
       }
+
+      teeth(upperControl, snout, [
+        [0.12, 0.052, 3.2], [0.255, 0.058, 3.7], [0.39, 0.06, 4.2],
+        [0.53, 0.058, 3.8], [0.67, 0.055, 3.3], [0.80, 0.05, 2.6]
+      ], lerp(0.45, 1, opening), 1);
+      if (opening > 0.2) {
+        teeth(lowerControl, jawTip, [
+          [0.15, 0.06, 2.8], [0.31, 0.063, 3.1], [0.47, 0.064, 3.2],
+          [0.63, 0.06, 2.8], [0.78, 0.054, 2.3]
+        ], clamp((opening - 0.2) / 0.45, 0, 1), -1);
+      }
+      ctx.restore();
 
       // One silhouette carries the swim stroke from the rear body into the tail.
       curvedShape(`M 52 3 ${upperLip} ${innerJaw} ${lowerJaw}
-        C -42 ${7 + tail * 0.32} -47 ${5 + tail * 0.54} -53 ${8 + tail * 0.72}
-        Q -60 ${18 + tail} -70 ${22 + tail}
-        Q -64 ${8 + tail} -64 ${tail}
-        Q -65 ${-13 + tail} -75 ${-28 + tail}
-        Q -62 ${-23 + tail} -54 ${-7 + tail * 0.72}
-        C -46 ${-1 + tail * 0.54} -31 ${-10 + tail * 0.15} -11 -13
+        C -42 ${7 + tail * 0.32} -47 ${5 + tail * 0.54} ${tailX(-53)} ${8 + tail * 0.72}
+        Q ${tailX(-60)} ${18 + tail} ${tailX(-70)} ${22 + tail}
+        Q ${tailX(-64)} ${8 + tail} ${tailX(-64)} ${tail}
+        Q ${tailX(-65)} ${-13 + tail} ${tailX(-75)} ${-28 + tail}
+        Q ${tailX(-62)} ${-23 + tail} ${tailX(-54)} ${-7 + tail * 0.72}
+        C ${tailX(-46)} ${-1 + tail * 0.54} -31 ${-10 + tail * 0.15} -11 -13
         C 8 -17 26 -9 40 -5 Q 49 -2 52 3 Z`, sharkBodyColor);
       curvedShape(`M -31 ${11 + tail * 0.15} Q -8 13 15 ${12 + opening * 5}
         Q 39 ${jaw + 4} 46 ${jaw} ${lowerJaw} Z`, '#a9d1cf');
       curvedShape('M 5 7 Q -4 19 -21 30 Q -16 18 -12 11 Q -8 6 5 7 Z', '#365e69');
       curvedShape('M -13 10 Q -5 7 1 8 Q -8 14 -15 17 Z', '#608590');
 
-      ctx.strokeStyle = '#2a4b56';
+      const gillColor = '#2a4b56';
+      ctx.strokeStyle = gillColor;
       ctx.lineWidth = 0.85;
       for (let i = 0; i < 3; i++) {
         const gx = 16 + i * 3;
@@ -791,7 +877,9 @@
         ctx.quadraticCurveTo(gx - 2.5, 4, gx - 0.5, 8);
         ctx.stroke();
       }
-      angryEye(32, -1, 1);
+      if (dead) {
+        paintFallenEye(ctx, 32, -1, 1, gillColor);
+      } else angryEye(32, -1, 1);
       ctx.restore();
     }
 
@@ -803,7 +891,7 @@
       ctx.scale(-2 * (e.facing ?? -1), 2);
 
       const stroke = e.stroke ?? e.seed;
-      const tail = Math.sin(stroke) * 4;
+      const tail = Math.sin(stroke) * 4 + (e.bend ?? 0) * 20;
       curvedShape('M -5 -7 Q 0 -20 11 -25 Q 10 -16 17 -7 Z', '#29697e');
       curvedShape(`M -47 1 L -23 -3 C -16 -10 -9 -12 2 -11
         C 16 -10 28 ${-3 + tail * 0.18} 38 ${-4 + tail * 0.72}
@@ -815,11 +903,13 @@
         C -12 12 -19 6 -24 3 L -47 2 Z`, '#55a7c0');
       curvedShape(`M -23 2 Q -5 8 9 7 Q 26 ${4 + tail * 0.15} 35 ${2 + tail * 0.6} Q 20 10 4 11 Q -11 12 -23 2 Z`, '#bfdcd7');
       curvedShape('M -4 4 Q 3 4 7 6 Q 12 11 19 17 Q 9 16 1 11 Q -2 8 -4 4 Z', '#377d91');
-      angryEye(-15, -2, -1);
+      if (e.dead) {
+        paintFallenEye(ctx, -15, -2, 1, '#2a4b56');
+      } else angryEye(-15, -2, -1, e.sad);
       ctx.restore();
     }
 
-    function paintEnemy(e, inflate = 1) {
+    function paintEnemy(e, inflate = 1, showHealth = true) {
       const ctx = game.ctx;
       ctx.save();
       ctx.translate(e.x, e.y);
@@ -860,14 +950,19 @@
         curvedShape('M -20 0 C -20 -20 20 -20 20 0 Q 15 8 9 4 Q 4 9 0 5 Q -5 9 -10 4 Q -16 8 -20 0 Z',
           bodyShade(-15, 7, [[0, '#7c77d5'], [0.6, '#ad70c9'], [1, '#ea90ca']]));
         curvedShape('M -15 -5 Q -9 -15 5 -11 Q -8 -10 -12 -4 Z', '#e3b9f7');
-        angryEye(-6, -2, 1);
-        angryEye(6, -2, -1);
+        if (e.dead) {
+          paintFallenEye(ctx, -6, -2, 0.85, '#422c59');
+          paintFallenEye(ctx, 6, -2, 0.85, '#422c59');
+        } else {
+          angryEye(-6, -2, 1);
+          angryEye(6, -2, -1);
+        }
         ctx.restore();
       } else {
         drawSwordfish(e);
         if (e.charge <= 0 && !e.returning && e.attack - e.age < 0.55) oval(0, -67, 4, 4, '#ff985e');
       }
-      health(-20, e.type === 2 ? -58 : -29, 40, 4, e.hp / e.maxHp);
+      if (showHealth) health(-20, e.type === 2 ? -58 : -29, 40, 4, e.hp / e.maxHp);
       ctx.restore();
     }
 
@@ -956,6 +1051,36 @@
     const sharkReach = () => Math.min(fishBodyLength, game.fullLen() / arena().scale);
     const sharksBiting = run => run?.phase === 'stream' && sharkGap(run) < sharkReach();
 
+    function frenzyPose(time, index, scale) {
+      // The near side of each loop crosses Fish. The return side clears him
+      // so the shark has room to turn and line up its next bite.
+      const beat = (time - 0.42 - index * 0.12) / (0.92 + index * 0.10);
+      const turns = Math.floor(beat + 0.5);
+      const phase = (beat - turns) * Math.PI * 2;
+      const sin = Math.sin(phase), cos = Math.cos(phase);
+      const axis = (index - 1) * 0.45;
+      const reach = 124 + index * 14;
+      const turnSide = index === 2 ? 1 : -1;
+      const returnDepth = 76 + index * 8;
+      const along = reach * sin;
+      const across = turnSide * returnDepth * (1 - cos);
+      const rotations = turns * Math.PI * 2;
+      const angle = axis + turnSide * (rotations + Math.atan2(returnDepth * sin, reach * cos));
+      const turning = Math.abs(sin);
+      const biteDistance = -along - 52 * scale;
+      const chomp = cos > 0
+        ? clamp((90 - biteDistance) / 50, 0, 1) * clamp((biteDistance + 9) / 34, 0, 1)
+        : 0;
+      return {
+        x: Math.cos(axis) * along - Math.sin(axis) * across,
+        y: Math.sin(axis) * along + Math.cos(axis) * across,
+        angle,
+        bend: turnSide * turning * 0.53,
+        bank: turnSide * turning * 0.36,
+        gape: lerp(0.16, 1, chomp)
+      };
+    }
+
     function paintSharks(run, reveal) {
       const sway = Math.sin(run.stageTime * 3) * 16;
       const { scale: arenaScale } = arena();
@@ -976,12 +1101,12 @@
           return;
         }
         const frenzyTime = run.counter + (run.phase === 'blackout' ? 1.5 : 0);
-        const near = clamp(frenzyTime * 3, 0, 1);
-        const orbit = frenzyTime * (5 + i * 2) + i * Math.PI * 2 / 3;
-        const sx = lerp(x, run.x + Math.cos(orbit) * 48, near);
-        const sy = lerp(y, run.y + Math.sin(orbit) * 40, near);
-        const angle = Math.atan2(run.y - sy, run.x - sx);
-        shark(sx, sy, scale, phase, angle, 0.2 + near * (0.4 + Math.sin(orbit * 4) * 0.4));
+        const approach = clamp(frenzyTime / 0.26, 0, 1);
+        const blend = approach * approach * (3 - 2 * approach);
+        const pose = frenzyPose(frenzyTime, i, scale);
+        shark(lerp(x, run.x + pose.x, blend), lerp(y, run.y + pose.y, blend),
+          scale, phase + blend * frenzyTime * 3, pose.angle * blend,
+          lerp(0.2, pose.gape, blend), pose.bend * blend, pose.bank * blend);
       });
     }
 
@@ -1051,32 +1176,62 @@
       ctx.restore();
     }
 
-    function passingFish(x, y, size, phase, color) {
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.translate(x, y);
-      const drawSize = size * 0.9;
-      ctx.scale(drawSize, drawSize);
-      const tail = Math.sin(phase) * 3;
-      curvedShape(`M -16 0 Q -9 -9 8 -3 L 17 ${-8 + tail}
-        L 15 ${tail} L 17 ${8 + tail} L 8 3 Q -9 9 -16 0 Z`, color);
-      ctx.restore();
+    const passingArt = {
+      distant: { size: 1, blur: 1.3, color: '#16394670' },
+      foreground: { size: 5, blur: 3, color: '#19415284' }
+    };
+    const tailFrames = 17;
+    const atlasColumns = 5;
+
+    function passingAtlas(kind) {
+      const { size, blur, color } = passingArt[kind];
+      const pad = Math.ceil(blur * 3);
+      const w = Math.ceil(36 * size + pad * 2);
+      const h = Math.ceil(24 * size + pad * 2);
+      const dpr = game.view.dpr;
+      const width = w * atlasColumns, height = h * Math.ceil(tailFrames / atlasColumns);
+      const sheet = game.bake('apoc-passing-fish:' + kind, width, height, () => {
+        const source = game.capture(width, height, () => {
+          const ctx = game.ctx;
+          for (let i = 0; i < tailFrames; i++) {
+            const tail = -3 + i * 6 / (tailFrames - 1);
+            ctx.save();
+            ctx.translate((i % atlasColumns + 0.5) * w, (Math.floor(i / atlasColumns) + 0.5) * h);
+            ctx.scale(size * 0.9, size * 0.9);
+            curvedShape(`M -16 0 Q -9 -9 8 -3 L 17 ${-8 + tail}
+              L 15 ${tail} L 17 ${8 + tail} L 8 3 Q -9 9 -16 0 Z`, color);
+            ctx.restore();
+          }
+        });
+        const ctx = game.ctx;
+        ctx.filter = `blur(${blur * dpr}px)`;
+        ctx.drawImage(source, 0, 0, width, height);
+      }, dpr);
+      return { sheet, size, w, h, dpr };
+    }
+
+    function passingFish(atlas, x, y, size, phase) {
+      const index = Math.round((Math.sin(phase) + 1) * (tailFrames - 1) / 2);
+      const { sheet, w, h, dpr } = atlas;
+      const width = w * size / atlas.size, height = h * size / atlas.size;
+      game.ctx.drawImage(sheet, index % atlasColumns * w * dpr, Math.floor(index / atlasColumns) * h * dpr,
+        w * dpr, h * dpr, x - width / 2, y - height / 2, width, height);
     }
 
     function distantFish(run, opacity) {
-      const { w, h, dpr } = game.view;
+      const { w, h } = game.view;
       const { scale } = arena();
       const ctx = game.ctx;
       const drift = run.drift * currentSpeed(run);
       const span = w + 96 * scale;
       ctx.save();
       ctx.globalAlpha *= opacity;
-      ctx.filter = `blur(${1.3 * dpr}px)`;
+      const atlas = passingAtlas('distant');
       for (let i = 0; i < 8; i++) {
         const size = (0.65 + i % 4 * 0.25) * 0.81;
         const travel = (span * i / 8 + drift * 30 * size * scale) % span;
         const y = h * (0.18 + (i * 7 % 11) / 17) + Math.sin(drift + i) * 8 * scale;
-        passingFish(w + 48 * scale - travel, y, scale * size, drift * 4 + i, '#16394670');
+        passingFish(atlas, w + 48 * scale - travel, y, scale * size, drift * 4 + i);
       }
       ctx.restore();
     }
@@ -1084,7 +1239,7 @@
     function foreground(room) {
       const run = room.stream;
       if (run?.phase !== 'stream' || Portfolio.reduceMotion.matches) return;
-      const { w, h, dpr } = game.view;
+      const { w, h } = game.view;
       const { scale } = arena();
       const time = run.stageTime;
       if (time >= run.nextForegroundAt) {
@@ -1102,11 +1257,7 @@
       const speed = 620 * (pass.size / 5) * scale * currentSpeed(run);
       const x = w + 110 * scale - (time - pass.at) * speed;
       if (x < -110 * scale) return;
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.filter = `blur(${3 * dpr}px)`;
-      passingFish(x, h * pass.y, scale * pass.size, time * 12, '#19415284');
-      ctx.restore();
+      passingFish(passingAtlas('foreground'), x, h * pass.y, scale * pass.size, time * 12);
     }
 
     function stream(run) {
@@ -1188,7 +1339,7 @@
       show.hidden = !collapsed;
       if (!stats) return;
       if (retry.hidden === failed) retry.hidden = !failed;
-      const multiplier = difficultyMultiplier(stats.difficulty);
+      const multiplier = stats.multiplier ?? stats.tuning.score_multiplier;
       const total = (stats.elapsed * 5 + stats.kills * 10 + stats.done - stats.damage) * multiplier;
       const values = [
         time(stats.elapsed), stats.kills, Math.round(stats.done), Math.round(stats.damage),
@@ -1209,28 +1360,6 @@
       return room.stream?.phase === 'stream';
     }
 
-    function drawCursor() {
-      const { x, y, inside } = game.aim;
-      if (!inside) return;
-      const ctx = game.ctx;
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.beginPath();
-      ctx.arc(0, 0, 12, 0, Math.PI * 2);
-      for (let i = 0; i < 4; i++) {
-        ctx.moveTo(6, 0);
-        ctx.lineTo(19, 0);
-        ctx.rotate(Math.PI / 2);
-      }
-      ctx.strokeStyle = '#4a230e';
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = '#ff963e';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
-    }
-
     function draw(room) {
       const run = room.stream;
       if (room.won || run.phase === 'failed' || run.phase === 'ending' || run.stage === run.durations.length) return;
@@ -1240,7 +1369,7 @@
         label(run.phase === 'upgrade' ? 'Dash into an upgrade to equip it' : 'Upgrade equipped',
           w / 2, h * 0.26, 30, '#ffb35c', w * 0.9);
       }
-      if (run.phase === 'workshop') drawWorkshopCreatures();
+      if (run.phase === 'workshop') drawWorkshopCreatures(run);
       panels(run).forEach((p, i) => {
         if (run.phase !== 'ready' || p.selected) panel(p, 64 + i);
         else {
@@ -1249,14 +1378,14 @@
         }
       });
       if (run.phase === 'choice') {
-        const width = Math.min(w * 0.32, 180);
+        const width = choiceLabelWidth(w);
         for (const hole of openings(run)) {
-          label(hole.label + ' →', w - game.border() - width / 2 - 8, hole.y, 17, '#ffcf86', width);
+          label(hole.label + ' →', w - game.border() - width / 2 - 8, hole.y, clamp(w * 0.025, 21, 32), '#ffe09a', width);
         }
       }
     }
 
-    function drawWorkshopCreatures() {
+    function drawWorkshopCreatures(run) {
       const { w, h } = game.view;
       const { scale } = arena();
       const t = game.clock;
@@ -1267,7 +1396,7 @@
       const across = w / scale;
       const y = Math.sin(t * 3) * 6;
       shark(across * 0.20, y, 1.1, t * 16, 0, 0.35 + Math.sin(t * 3) * 0.23);
-      enemies.forEach(({ hp }, type) => paintEnemy({
+      enemyHealth(run.tuning).forEach((hp, type) => paintEnemy({
         type, age: t, attack: t + 2, x: across * (0.45 + type * 0.19),
         y: Math.sin(t * 3 + type) * 9, hp, maxHp: hp,
         angle: Math.PI + Math.sin(t * 3) * 0.08, facing: -1, stroke: t * 15
@@ -1284,15 +1413,32 @@
       run.waveAt = 0;
     }
 
+    function paintCreature(kind, x, y, size, time, gape, bend = 0, tailStretch = 1, sad = false, dead = false) {
+      if (kind === 'shark') {
+        const scale = size * 0.16;
+        const phase = dead ? 0 : time * 12;
+        // The pursuit renderer anchors near the head. Center its silhouette for the cockpit and HUD.
+        const centerY = (5 + 127 * Math.sin(phase - 0.6) * 0.058) * scale;
+        shark(x + 75 * scale, y + centerY, scale, phase, 0, gape ?? 0.25 + Math.sin(time * 4) * 0.15, bend, 0, tailStretch, dead);
+      } else if (kind === 'swordfish') {
+        const ctx = game.ctx;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(size * 0.46, size * 0.46);
+        drawSwordfish({ angle: 0, facing: -1, stroke: dead ? 0 : time * 13, bend, sad, dead });
+        ctx.restore();
+      } else paintEnemy({ x, y, type: kind === 'puffer' ? 0 : 1, age: time, attack: time + 0.8, dead }, size * 0.55, false);
+    }
+
     return {
-      startReviewPractice,
+      paintCreature, startReviewPractice,
       setReviewInvulnerable(room, enabled) {
         if (room.review) room.stream.invulnerable = enabled;
       },
       canReviewPractice: room => room.stream.phase === 'workshop',
       freeFishLength: room => room.stream?.phase === 'workshop' ? fishBodyLength * arena().scale : 0,
       fishScale: room => room.stream?.freshWater ? 1.3 : 1,
-      reviewSounds: { shoot: room => shotSound(room.stream) }, foreground, setup, solids, draw, steer, tap, rock, rockOffset, aimExit, exit, under, plates, crosshair,
+      paintFallenEye, reviewSounds: { shoot: room => shotSound(room.stream) }, foreground, setup, solids, draw, steer, tap, rock, rockOffset, aimExit, exit, under, plates, crosshair,
       wholeLevel: true,
       hintStage: room => room.stream?.stage ?? 0,
       deferPaintNear: room => !room.won,
@@ -1303,14 +1449,12 @@
             const { key, outlines } = rock(room);
             game.rockAhead(key, outlines, i);
           },
-          ...difficulty.map((_, index) => () => {
-            const p = panels(room.stream)[index];
-            game.plate(p.w, p.h, 64 + index, p.roughness);
-          }),
-          () => game.warmPassage(choiceGap(), game.view.h)
+          () => game.warmPassage(choiceGap(), game.view.h),
+          () => passingAtlas('distant'),
+          () => passingAtlas('foreground')
         ];
       },
-      drawCursor, entrySpeed,
+      drawCursor: game.drawAimCursor, entrySpeed,
       hat: room => room.stream?.phase === 'failed' ? 'halo' : 'conductor',
       hideLeftMouth: room => !['choice', 'workshop'].includes(room.stream?.phase),
       goal(room) {
@@ -1345,7 +1489,9 @@
         if (run?.phase === 'entering' || run?.phase === 'escape') return maxStroke * 0.7 * currentSpeed(run);
         if (run?.hyperFlipper) return Aquarium.strokeRate(speed) * currentSpeed(run);
       },
-      inset: () => ({ x: game.border(), y: 0, top: 0 }),
+      inset: room => room.stream?.phase === 'choice'
+        ? { x: game.border(), y: game.border(), top: game.borderTop() }
+        : { x: game.border(), y: 0, top: 0 },
       continuous: true,
       holds: room => active(room.stream) || ['escape', 'failed', 'blackout'].includes(room.stream?.phase),
       hideGoal: room => !room.won && !active(room.stream) && !['choice', 'workshop'].includes(room.stream?.phase),
