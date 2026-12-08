@@ -6,7 +6,7 @@
    A second after he is free the quote fades out, and the name fades in in
    its place — the name just above the water, the subtitle just under it,
    the overview below that, on a pane the same size as the quote's: the two
-   share one cell. Under the overview, the Game Mode button. Then the nav,
+   share one grid, with the Game Mode button beside the overview. Then the nav,
    and My work. #}
 {% from "partials/icons.html" import icon %}
 <section class="band band--pond" id="pond">
@@ -26,16 +26,17 @@
         <p>{{ line | emphasis }}</p>
         {% endfor %}
       </div>
-    </div>
-
-    {# Sweeps the page across to the game view (sections/game.html). It comes
-       in with the overview. #}
-    <div class="game-entry pond-final">
-      <button type="button" class="game-toggle" id="game-toggle"
-              aria-controls="game-layer" aria-expanded="false">
-        <span class="game-toggle-icon">{{ icon('joystick') }}</span>
-        <span class="game-toggle-label">{{ site.game.label }}</span>
-      </button>
+      <div class="game-entry pond-final">
+        <button type="button" class="game-toggle" id="game-toggle" data-game-toggle
+                aria-controls="game-layer" aria-expanded="false">
+          <span class="game-toggle-icon">{{ icon('joystick') }}</span>
+          <span class="game-toggle-label">{{ site.game.label }}</span>
+        </button>
+        <a class="browse-casually" href="#section-navigation">
+          <span>Browse casually</span>
+          {{ icon('chevron-down') }}
+        </a>
+      </div>
     </div>
 
   </div>
@@ -44,7 +45,7 @@
      underneath it. #}
   <div class="title-after">
     <div class="title-after-inner">
-      <nav class="jump" aria-label="Sections">
+      <nav class="jump" id="section-navigation" aria-label="Sections" tabindex="-1">
         {% for item in site.nav %}
         <a href="{{ item.href }}">{{ item.label }}</a>
         {% endfor %}

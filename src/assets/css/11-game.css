@@ -1,54 +1,86 @@
-/* Game Mode: the joystick under the overview, the view it opens, and the
+/* Game Mode: the joystick beside the overview, the view it opens, and the
    band of water that sweeps across the screen between the two. */
 
 /* ===================================================== GAME MODE ======= */
 
 /* ------------------------------------------------------- the button -- */
 
-/* Under the overview, centred, and in with it. A round frosted button the
-   way the corner ones are, only larger, with its name under it. The whole
-   thing is the button, name included. */
 .game-entry {
-  margin-top: clamp(1.25rem, 2.5vw, 2rem);
-  display: flex;
-  justify-content: center;
+  grid-area: game;
+  place-self: stretch center;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  justify-items: center;
+  gap: 1.5rem;
+  padding-bottom: var(--feather);
 }
 
 .game-toggle {
+  --game-toggle-size: min(17rem, 75vw);
+  align-self: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: .55rem;
+  gap: 2.2rem;
   padding: 0;
   background: none;
   border: 0;
   color: var(--bone);
   cursor: pointer;
+  transition: transform .25s cubic-bezier(.4, 0, .2, 1);
+}
+
+@media (hover: hover) {
+  .game-toggle:hover { transform: scale(1.1); }
 }
 
 .game-toggle-icon {
+  position: relative;
+  isolation: isolate;
   display: grid;
   place-items: center;
-  width: 4.25rem;
-  height: 4.25rem;
-  background: rgba(2, 25, 31, .35);
-  backdrop-filter: blur(var(--panel-blur));
-  -webkit-backdrop-filter: blur(var(--panel-blur));
-  border: 1px solid var(--line);
+  width: var(--game-toggle-size);
+  height: var(--game-toggle-size);
   border-radius: 50%;
-  box-shadow: 0 10px 30px -14px rgba(0, 10, 14, .6);
-  transition: color .2s ease, border-color .2s ease, transform .25s cubic-bezier(.4, 0, .2, 1);
+  transition: color .2s ease, transform .25s cubic-bezier(.4, 0, .2, 1);
 }
-.game-toggle-icon .icon { width: 2rem; height: 2rem; }
+
+.game-toggle-icon::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--feather));
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 calc(100% - var(--feather)), transparent);
+          mask-image: radial-gradient(circle closest-side, #000 calc(100% - var(--feather)), transparent);
+}
+
+/* Paint the rim over the blur so it stays sharp. */
+.game-toggle-icon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid rgba(255, 145, 91, .8);
+  border-radius: inherit;
+  box-shadow: 0 0 2.75rem rgba(255, 107, 44, .62), inset 0 0 1rem rgba(255, 107, 44, .25);
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.game-toggle-icon .icon { width: 47%; height: 47%; }
 
 .game-toggle-label {
+  position: relative;
+  isolation: isolate;
   font-family: var(--sans);
-  font-size: .8rem;
+  font-size: min(3.2rem, 10vw);
   font-weight: 600;
   font-variation-settings: "wdth" 110, "wght" 600;
-  letter-spacing: .14em;
+  letter-spacing: .1em;
   text-transform: uppercase;
-  color: var(--silt);
+  color: var(--bone);
+  text-align: center;
   text-shadow: 0 1px 12px rgba(0, 18, 26, .45);
   transition: color .2s ease;
 }
@@ -56,12 +88,26 @@
 .game-toggle:hover .game-toggle-icon,
 .game-toggle:focus-visible .game-toggle-icon {
   color: var(--koi);
-  border-color: var(--koi);
   transform: translateY(-2px);
+}
+.game-toggle:hover .game-toggle-icon::after,
+.game-toggle:focus-visible .game-toggle-icon::after {
+  border-color: var(--koi);
+  box-shadow: 0 0 4rem .25rem rgba(255, 107, 44, .85), inset 0 0 1rem rgba(255, 107, 44, .32);
 }
 .game-toggle:hover .game-toggle-label,
 .game-toggle:focus-visible .game-toggle-label { color: var(--koi); }
-.game-toggle:focus-visible { outline: none; }
+.game-toggle:focus-visible { outline: 2px solid var(--koi); outline-offset: .4rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  body.is-titled .game-toggle:not(:hover):not(:focus-visible) .game-toggle-icon::after {
+    animation: game-toggle-glow 4s ease-in-out infinite;
+  }
+}
+
+@keyframes game-toggle-glow {
+  50% { box-shadow: 0 0 5.25rem .4rem rgba(255, 107, 44, .92), inset 0 0 1rem rgba(255, 107, 44, .32); }
+}
 
 /* ---------------------------------------------------------- the view -- */
 

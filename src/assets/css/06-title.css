@@ -27,7 +27,10 @@
 .lede,
 .title-after-inner,
 .bowl-note,
-.game-story {
+.game-story,
+.game-toggle-icon::before,
+.game-toggle-label::before,
+.browse-casually::before {
   background: none;
   border: 0;
   backdrop-filter: blur(var(--panel-blur));
@@ -299,22 +302,22 @@ body.is-apex .showcase { opacity: 0; visibility: hidden; transform: translateY(-
 }
 .pond-tagline { margin-top: .15em; }
 
-/* The overview and the quote share one cell under the subtitle, the full
-   width of the shell, so their panes are one size: whichever needs more room
-   sets it for both, and the quote is centred in it. */
+/* The intro quote spans the overview and Game Mode columns during the reveal. */
 .pond-panes {
   align-self: stretch;
   display: grid;
-  grid-template-areas: "pane";
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-areas: "lede game";
   margin: calc(clamp(1rem, 2.5vw, 2rem) - var(--feather)) calc(-1 * var(--feather)) calc(-1 * var(--feather));
 }
 .lede,
 .pond-quote {
-  grid-area: pane;
   padding: var(--feather);
 }
 
 .lede {
+  grid-area: lede;
+  align-self: end;
   font-size: 1.2rem;
   line-height: 1.65;
   color: #dbeaee;
@@ -323,6 +326,7 @@ body.is-apex .showcase { opacity: 0; visibility: hidden; transform: translateY(-
 
 /* Three lines, each a size up on the one before it, centred. */
 .pond-quote {
+  grid-area: 1 / 1 / -1 / -1;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -361,6 +365,45 @@ body.is-titled .pond-quote { opacity: 0; visibility: hidden; }
   width: calc(min(100% - 2rem, var(--shell) + 2rem) + 2 * var(--feather));
   margin: calc(-1 * var(--feather)) auto;
   padding: var(--feather);
+}
+
+.browse-casually {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  justify-items: center;
+  gap: .35rem;
+  padding: .4rem .75rem 0;
+  font-family: var(--sans);
+  font-size: 2.25rem;
+  font-weight: 600;
+  color: var(--bone);
+  text-align: center;
+  text-decoration: none;
+  text-shadow: 0 1px 12px rgba(0, 18, 26, .45);
+  transition: color .2s ease;
+}
+
+.browse-casually .icon { width: 1.3125rem; height: 1.03125rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  body.is-titled .browse-casually .icon { animation: browse-chevron-bob 2s ease-in-out infinite; }
+}
+
+@keyframes browse-chevron-bob {
+  50% { transform: translateY(-.375rem); }
+}
+
+.browse-casually:hover,
+.browse-casually:focus-visible { color: var(--koi); }
+
+.game-toggle-label::before,
+.browse-casually::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--feather));
+  z-index: -1;
+  pointer-events: none;
 }
 
 /* Three equal parts with a line between each, the line fading out at both

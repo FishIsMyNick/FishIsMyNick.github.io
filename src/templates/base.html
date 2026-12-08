@@ -130,6 +130,13 @@
 {% include "sections/details.html" %}
 {% include "sections/game.html" %}
 
+<dialog class="portfolio-dialog" id="game-phone-dialog" aria-labelledby="game-phone-message">
+  <header class="portfolio-dialog-head">
+    <h2 id="game-phone-message">Game mode is meant to be played on a computer</h2>
+    <form method="dialog"><button type="submit" class="portfolio-dialog-close" aria-label="Close" autofocus>{{ icon('close') }}</button></form>
+  </header>
+</dialog>
+
 {% if test_build is defined %}
 <div class="test-build-number">Build {{ test_build }}</div>
 {% endif %}

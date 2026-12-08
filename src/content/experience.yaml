@@ -32,20 +32,34 @@ skills:
     items:
       - Unity Engine
       - Unreal Engine 4/5
-      - Anvil Engine (proprietary Ubisoft engine)
-      - Visual Studio
-      - Blender
-      - Git
+      - Anvil Engine (proprietary Ubisoft engine, similar to Unreal Engine)
+      - Visual Studio Enterprise/Code
+      - Blender, Photoshop, Premiere
+      - Git, Perforce
+      - Jira
       # EDIT: Unity, Perforce, Jira, Rider…
 
-  - heading: What I build
+  - heading: What I can build
     style: lines
     items:
       - Character movement and state handling
-      - Combat loops and the Gameplay Ability System
+      - Combat loops
+      - Gameplay Ability System integration
       - UI/UX solutions
       - Input mapping and player actions
       - Architecture and game design
-      - Animation montages and event-driven hit detection
-      - Reading unfamiliar codebases and extending them safely
-      - Working day to day with designers and animators
+      - Animation montages and event-driven behaviours
+      - Raytracing and hit detection
+      - Much, much more...
+
+  - heading: What I can solve
+    style: lines
+    items:
+      - Bugs, big and small
+      - Performance issues
+      - Competing design requirements
+      - Architectural issues
+      - Understanding unfamiliar codebases and extending them safely
+      - Bridging the gap between all disciplines involved in game development
+      - Scalability and maintenance requirements
+      - Anything you can throw my way!

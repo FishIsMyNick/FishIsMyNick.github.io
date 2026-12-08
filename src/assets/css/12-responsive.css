@@ -61,6 +61,12 @@
 
 /* On a phone the nav stacks too. */
 @media (max-width: 46rem) {
+  .pond-panes {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "lede" "game";
+    margin-bottom: 0;
+  }
+  .game-entry { padding-bottom: 0; }
   /* Three across is too narrow to read here, so the nav becomes three rows
      with the hairline between them instead of beside them. */
   .jump { grid-template-columns: minmax(0, 1fr); }
@@ -82,7 +88,7 @@
   .entry { gap: 1.1rem; }
   .topbar-name { display: none; }
   .topbar-nav { font-size: .8125rem; }
-  .topbar-nav a { padding-inline: .7rem; }
+  .topbar-nav > * { padding-inline: .7rem; }
   .contact-list li { gap: .9rem; }
   .band--work,
   .band--experience,

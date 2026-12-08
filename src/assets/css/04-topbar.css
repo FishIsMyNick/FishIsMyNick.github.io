@@ -47,8 +47,7 @@ body.is-locked .topbar { transform: translateY(-100%); visibility: hidden; }
 }
 .topbar-name:hover { color: var(--koi); }
 
-/* The same three words as the nav on the title page, set to match it: a
-   little larger than they were, and spaced by a rule rather than by a gap. */
+/* Section links and the Game Mode button share the same navigation styling. */
 .topbar-nav {
   display: flex;
   flex-wrap: wrap;
@@ -59,12 +58,20 @@ body.is-locked .topbar { transform: translateY(-100%); visibility: hidden; }
   font-variation-settings: "wdth" 106, "wght" 600;
   letter-spacing: -.01em;
 }
-.topbar-nav a {
+.topbar-nav > * {
   padding: .25rem clamp(.75rem, 1.6vw, 1.25rem);
   text-decoration: none;
   color: var(--silt);
   transition: color .18s;
 }
-.topbar-nav a + a { box-shadow: -1px 0 0 var(--line-soft); }
-.topbar-nav a:last-child { padding-right: 0; }
-.topbar-nav a:hover { color: var(--koi); }
+.topbar-nav > * + * { box-shadow: -1px 0 0 var(--line-soft); }
+.topbar-nav > :last-child { padding-right: 0; }
+.topbar-nav > :hover { color: var(--koi); }
+.topbar-game {
+  background: none;
+  border: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}

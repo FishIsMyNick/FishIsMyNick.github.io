@@ -185,20 +185,33 @@ window.Aquarium = (() => {
   const yearEl = document.getElementById('year');
   if (yearEl) yearEl.textContent = String(new Date().getFullYear());
 
-  // The sticky nav stays out of the way until the title has scrolled past.
+  // The sticky nav stays out of the way while the title or inline nav is visible.
   // While the page is locked it is hidden by the stylesheet, so there is
   // nothing extra to do here.
   const topbar = document.getElementById('topbar');
   const titleBand = document.querySelector('.band--title');
-  if (topbar && titleBand) {
+  const inlineNav = document.getElementById('section-navigation');
+  if (topbar && titleBand && inlineNav) {
+    const visible = new Set([titleBand]);
+    const showTopbar = () => topbar.classList.toggle('is-visible', visible.size === 0);
     if (window.IntersectionObserver) {
-      new IntersectionObserver(([entry]) => {
-        topbar.classList.toggle('is-visible', !entry.isIntersecting);
-      }, { threshold: 0 }).observe(titleBand);
+      const observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) visible.add(entry.target);
+          else visible.delete(entry.target);
+        }
+        showTopbar();
+      });
+      observer.observe(titleBand);
+      observer.observe(inlineNav);
     } else {
-      const onScroll = () => topbar.classList.toggle(
-        'is-visible', window.scrollY > titleBand.offsetHeight);
+      const onScroll = () => {
+        const nav = inlineNav.getBoundingClientRect();
+        const navVisible = nav.bottom >= 0 && nav.top <= window.innerHeight;
+        topbar.classList.toggle('is-visible', window.scrollY > titleBand.offsetHeight && !navVisible);
+      };
       window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('resize', onScroll);
       onScroll();
     }
   }
@@ -4556,7 +4569,7 @@ window.Aquarium = (() => {
 })();
 
 /* src/assets/js/08-game/1-view.js */
-/* Game Mode: the joystick under the overview swaps the page for another
+/* Game Mode: the entry buttons swap the page for another
    view, behind a band of water that sweeps across the screen. Left to right
    on the way in, right to left on the way out; the views change while the
    band covers the whole screen, so neither is ever seen half drawn. The
@@ -4566,16 +4579,21 @@ window.Aquarium = (() => {
 (() => {
   'use strict';
 
-  const toggle = document.getElementById('game-toggle');
+  const toggles = document.querySelectorAll('[data-game-toggle]');
+  const phoneDialog = document.getElementById('game-phone-dialog');
+  const compactTouch = matchMedia('(max-width: 46rem) and (pointer: coarse)');
   const layer  = document.getElementById('game-layer');
   const back   = document.getElementById('game-back');
   const sweep  = document.getElementById('sweep');
   const main   = document.getElementById('main');
-  if (!toggle || !layer || !sweep) return;
+  if (!toggles.length || !layer || !sweep) return;
 
   const get = (path, fallback) => window.Aquarium ? Aquarium.get(path, fallback) : fallback;
   const isOpen = () => !layer.hidden;
+  const isPhone = () => Boolean(navigator.userAgentData?.mobile ||
+    /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) || compactTouch.matches);
   let running = false;
+  let opener = null;
 
   /* The game, on demand: someone who never plays never downloads it. A plain
      script tag, so this works opened from disk as well. */
@@ -4598,7 +4616,7 @@ window.Aquarium = (() => {
   function show(on) {
     layer.hidden = !on;
     document.body.classList.toggle('game-open', on);
-    toggle.setAttribute('aria-expanded', String(on));
+    for (const toggle of toggles) toggle.setAttribute('aria-expanded', String(on));
     if (main) {
       main.inert = on;
       if (on) main.setAttribute('aria-hidden', 'true');
@@ -4659,8 +4677,13 @@ window.Aquarium = (() => {
 
   let opening = false;
 
-  function open() {
+  function open(event) {
+    if (isPhone()) {
+      if (phoneDialog && !phoneDialog.open) phoneDialog.showModal();
+      return;
+    }
     if (running || opening || isOpen()) return;
+    opener = event.currentTarget;
     opening = true;
     loadGame().then(() => {
       opening = false;
@@ -4679,20 +4702,24 @@ window.Aquarium = (() => {
     if (running || !isOpen()) return;
     cross(false, () => {
       show(false);
+      opener?.focus({ preventScroll: true });
     });
   }
 
   // Put gameplay keys back on the page after using an in-game control.
   document.addEventListener('click', event => {
     const control = event.target.closest?.('button, a, input, select, textarea, summary, [role="button"]');
-    if (control && (isOpen() || control === toggle)) document.activeElement?.blur();
+    if (control && isOpen()) document.activeElement?.blur();
   });
 
-  toggle.addEventListener('click', open);
   // a hover or a tab onto the button is enough to start fetching it
-  const ready = () => { loadGame().catch(() => {}); };
-  toggle.addEventListener('pointerenter', ready, { once: true });
-  toggle.addEventListener('focus', ready, { once: true });
+  const ready = () => { if (!isPhone()) loadGame().catch(() => {}); };
+  for (const toggle of toggles) {
+    toggle.hidden = false;
+    toggle.addEventListener('click', open);
+    toggle.addEventListener('pointerenter', ready, { once: true });
+    toggle.addEventListener('focus', ready, { once: true });
+  }
   if (back) back.addEventListener('click', close);
 
 })();

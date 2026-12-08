@@ -1,4 +1,4 @@
-{# 3. EXPERIENCE & SKILLS — what you work with on the left, roles on the right. #}
+{# 3. EXPERIENCE & SKILLS — roles on the left, skills on the right. #}
 {% from "partials/macros.html" import lines %}
 {% set exp = site.sections.experience %}
 
@@ -13,6 +13,21 @@
     </header>
 
     <div class="exp-grid">
+
+      <div class="exp-roles">
+        <h3 class="part-head">{{ exp.roles_heading }}</h3>
+        <ul class="roles">
+          {% for role in experience.roles %}
+          <li>
+            <h4>{{ role.title }}</h4>
+            {% if role.get('meta') %}
+            <p class="role-meta">{{ role.meta }}</p>
+            {% endif %}
+            <p>{{ role.text }}</p>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
 
       <div class="exp-skills">
         <h3 class="part-head">{{ exp.skills_heading }}</h3>
@@ -30,21 +45,6 @@
           {% endif %}
         </div>
         {% endfor %}
-      </div>
-
-      <div class="exp-roles">
-        <h3 class="part-head">{{ exp.roles_heading }}</h3>
-        <ul class="roles">
-          {% for role in experience.roles %}
-          <li>
-            <h4>{{ role.title }}</h4>
-            {% if role.get('meta') %}
-            <p class="role-meta">{{ role.meta }}</p>
-            {% endif %}
-            <p>{{ role.text }}</p>
-          </li>
-          {% endfor %}
-        </ul>
       </div>
 
     </div>

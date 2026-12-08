@@ -13,7 +13,9 @@ meta_description: >-
 
 # The paragraph under your name. Shown once the fish is out of the bowl.
 intro: |
-  When a fish is bored it just keeps on swimming, but when *Fish* is bored he makes games. With all this ocean for inspiration, he has a lot of ideas, and he wants to make them all. He is a passionate gamer and game developer with strong expertise in C# and the Unity engine, and solid skills in C++ and Unreal Engine 4/5. With the help of some ocean-dewlling friends he's met along the way, he's got a few well recieved games under his belt (which he leaves at home cause he's a fish, and fish don't wear belts).\n He peers into the depths of the ocean and uses his fish tools to bring his ideas to life. He loves to experiment with other fish tools that he picks up along the way, adding them to his tool-kit, but he is also intrigued by strange tools for different species like crabs, octopuses and even birds. He finds ways of using them to upgrade his own tools, learn, grow, and come closer to his ultimate goal:\n**To Become the World's Greatest *Game Developing Fish!* **
+  When a fish is bored it just keeps on swimming, but when *Fish* is bored he makes games, and with all this ocean for inspiration, he has a lot of ideas, and he wants to make them all. He was born in the cold winter of '97 in Novi Sad, Serbia. He showed an interest for computer science and math at a young age, and now at 29 years old he has learned much about the world he dwells in, but he hasn't had his fill just yet. He has since moved to a few other places, finally landing in Belgrade where he continues tirelessly developing his skills to this day.\n
+  **He is a passionate gamer and game developer with strong expertise in C# and the Unity engine, and solid skills in C++ and Unreal Engine 4/5. With the help of some ocean-dewlling friends he's met along the way, he's got a few well recieved games under his belt (which he leaves at home cause he's a fish, and fish don't wear belts).**\n
+  He peers into the depths of the ocean and uses his fish tools to bring his ideas to life. He loves to experiment with other fish tools that he picks up along the way, adding them to his tool-kit, but he is also intrigued by strange tools for different species like sculptor and painter crabs, animator octopuses and even song birds. He finds ways of using them to upgrade his own tools, learn, grow, and come closer to his ultimate goal:\n**To Become the World's Greatest *Game Developing Fish!* **
 
 # ------------------------------------------------------------------ hero --
 # The opening screen: your name across the top, the bowl on the left, these
@@ -78,7 +80,7 @@ sections:
 
   contact:
     heading: Contact
-    note: Open to gameplay programming work and good technical problems.
+    note: Luka Miletić, always the right *Fish* for the job. Ready for gameplay programming work and good technical problems. Currently based in Belgrade, Serbia. Open to relocation.
 
 # ---------------------------------------------------------------- contact --
 # EDIT: your real email address and LinkedIn URL. `text` is what people see,

@@ -10,7 +10,7 @@
    =========================================================================== #}
 
 {% macro icon(name) -%}
-<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+<svg class="icon" viewBox="{{ '1.5 3.75 21 16.5' if name == 'chevron-down' else '0 0 24 24' }}" fill="none" stroke="currentColor"
      stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
      aria-hidden="true" focusable="false">
   {%- if name == 'mail' %}
@@ -48,6 +48,8 @@
   <circle cx="12" cy="12" r="2.9"></circle>
   {%- elif name == 'close' %}
   <path d="M6 6l12 12M18 6 6 18"></path>
+  {%- elif name == 'chevron-down' %}
+  <path fill="currentColor" stroke="none" d="M22.5 8.25 12 20.25 1.5 8.25V3.75L12 15.75 22.5 3.75Z"></path>
   {%- elif name == 'joystick' %}
   <rect x="3" y="15.25" width="18" height="5.25" rx="2.6"></rect>
   <path d="M12 15.25V9.6"></path>

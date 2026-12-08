@@ -7,6 +7,8 @@
       {% for item in site.nav %}
       <a href="{{ item.href }}">{{ item.label }}</a>
       {% endfor %}
+      <button type="button" class="topbar-game" data-game-toggle
+              aria-controls="game-layer" aria-expanded="false" hidden>{{ site.game.label }}</button>
     </nav>
   </div>
 </div>
